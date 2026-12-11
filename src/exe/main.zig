@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 
 const lib = @import("lib");
 
@@ -6,7 +7,25 @@ const logger = std.log.scoped(.aquarium);
 
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
-    const alloc = init.gpa;
+
+    const is_debug = switch (builtin.optimize) {
+        .debug => true,
+        .safe, .fast, .small => false,
+    };
+
+    var safe_allocator: if (is_debug) std.heap.SafeAllocator else void =
+        if (is_debug) .init(std.heap.page_allocator, .{}) else {};
+
+    const alloc = if (is_debug)
+        safe_allocator.allocator()
+    else if (builtin.link_libc)
+        std.heap.c_allocator
+    else
+        std.heap.smp_allocator;
+
+    defer if (is_debug) {
+        if (safe_allocator.deinit() != 0) std.process.exit(1);
+    };
 
     const argv = try init.minimal.args.toSlice(init.arena.allocator());
 
