@@ -7,6 +7,7 @@ const logger = std.log.scoped(.aquarium);
 
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
+    const env_map = init.environ_map;
 
     const is_debug = switch (builtin.optimize) {
         .debug => true,
@@ -29,7 +30,12 @@ pub fn main(init: std.process.Init) !void {
 
     const argv = try init.minimal.args.toSlice(init.arena.allocator());
 
-    const options = switch (lib.ProgramOptions.parse(argv) catch |err| {
+    const program_options = switch (lib.ProgramOptions.createFromArgsAndEnv(
+        alloc,
+        io,
+        argv,
+        env_map,
+    ) catch |err| {
         try std.Io.File.stderr().writeStreamingAll(io, lib.ProgramOptions.help_text);
         return err;
     }) {
@@ -39,11 +45,17 @@ pub fn main(init: std.process.Init) !void {
         },
         .options => |options| options,
     };
+    defer program_options.deinit(alloc, io);
 
-    logger.info("Starting with ProgramOptions {{ mode=.{s}, river_path='{s}' }}", .{ @tagName(options.mode), options.river_path });
+    logger.info("Starting with ProgramOptions {{ mode=.{s}, river_path='{s}', xdg_runtime_dir='{s}' }}", .{
+        @tagName(program_options.mode),
+        program_options.river_path,
+        program_options.xdg_runtime_dir.path,
+    });
 
-    const configured_xdg_runtime = init.environ_map.get("XDG_RUNTIME_DIR");
-
-    const xdg_runtime_dir = try lib.XdgRuntimeDir.create(alloc, io, configured_xdg_runtime);
-    defer xdg_runtime_dir.deinit(alloc, io);
+    var river_process = try switch (program_options.mode) {
+        .headless => lib.RiverProcess.initHeadless(alloc, env_map, program_options),
+        .drm, .nested => @panic("Not implemented"),
+    };
+    defer river_process.deinit();
 }

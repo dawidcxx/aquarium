@@ -31,4 +31,8 @@ pub const XdgRuntimeDir = struct {
     pub fn ipcSocketPath(self: XdgRuntimeDir, gpa: std.mem.Allocator) ![:0]const u8 {
         return std.fmt.allocPrintSentinel(gpa, "{s}/aqua.sock", .{self.path}, 0);
     }
+
+    pub fn configPath(self: XdgRuntimeDir, gpa: std.mem.Allocator) ![:0]const u8 {
+        return std.fmt.allocPrintSentinel(gpa, "{s}/.config", .{self.path}, 0);
+    }
 };
