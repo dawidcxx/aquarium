@@ -53,9 +53,10 @@ pub fn main(init: std.process.Init) !void {
         program_options.xdg_runtime_dir.path,
     });
 
-    var river_process = try switch (program_options.mode) {
-        .headless => lib.RiverProcess.initHeadless(alloc, env_map, program_options),
+    var river_process: lib.RiverProcess = undefined;
+    switch (program_options.mode) {
+        .headless => try river_process.initHeadless(alloc, env_map, program_options),
         .drm, .nested => @panic("Not implemented"),
-    };
+    }
     defer river_process.deinit();
 }
