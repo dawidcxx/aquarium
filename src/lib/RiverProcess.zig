@@ -12,16 +12,12 @@ pub const RiverProcess = struct {
 
     child: std.process.Child,
     pid: std.posix.pid_t,
+    term: ?std.process.Child.Term = null,
     state: std.atomic.Value(State) = .init(.unspawned),
-
-    inbox_buf: [16]Message,
-    inbox: std.Io.Queue(Message),
 
     const Self = @This();
 
     const State = enum(u8) { unspawned, spawned, polling, exited };
-
-    pub const Message = enum(u8) { kill };
 
     pub fn initHeadless(
         self: *Self,
@@ -50,19 +46,22 @@ pub const RiverProcess = struct {
             .river_path = program_options.river_path,
             .child = undefined,
             .pid = undefined,
-            .inbox_buf = undefined,
-            .inbox = undefined,
         };
-        self.inbox = .init(&self.inbox_buf);
     }
 
-    pub fn deinit(self: *Self) void {
+    pub fn deinit(self: *Self, io: std.Io) void {
+        switch (self.state.load(.acquire)) {
+            .unspawned, .exited => {},
+            .spawned, .polling => self.child.kill(io),
+        }
         self.env.deinit();
     }
 
-    pub fn killAsync(self: *Self, io: std.Io) void {
-        assert(self.state.load(.acquire) != .unspawned);
-        self.inbox.putOneUncancelable(io, .kill) catch {};
+    pub fn killAsync(self: *Self) void {
+        switch (self.state.load(.acquire)) {
+            .unspawned, .exited => {},
+            .spawned, .polling => std.posix.kill(-self.pid, std.posix.SIG.KILL) catch {},
+        }
     }
 
     pub fn spawn(self: *Self, io: std.Io) !void {
@@ -84,56 +83,15 @@ pub const RiverProcess = struct {
         assert(self.state.load(.acquire) == .spawned);
         self.state.store(.polling, .release);
         defer self.state.store(.exited, .release);
-
-        defer self.inbox.close(io);
         defer self.child.kill(io);
 
-        var select_buf: [8]Select = undefined;
-        var select: std.Io.Select(Select) = .init(io, &select_buf);
-        defer select.cancelDiscard();
-
-        select.concurrent(.exited, Select.waitChild, .{ io, &self.child }) catch unreachable;
-        select.concurrent(.message, Select.getInboxMsg, .{ io, &self.inbox }) catch unreachable;
-
-        log.info("Running river (pid={})", .{self.pid});
-
-        while (true) {
-            switch (try select.await()) {
-                .exited => |maybe_term| {
-                    const term = maybe_term catch |e| switch (e) {
-                        error.Canceled => return error.Canceled,
-                        else => {
-                            log.err("failed to wait on river: {}", .{e});
-                            return;
-                        },
-                    };
-                    log.info("river exited ({t})", .{std.meta.activeTag(term)});
-                    return;
-                },
-                .message => |maybe_msg| {
-                    const msg = try maybe_msg;
-                    switch (msg) {
-                        .kill => std.posix.kill(-self.pid, std.posix.SIG.KILL) catch {},
-                    }
-                    select.concurrent(.message, Select.getInboxMsg, .{ io, &self.inbox }) catch unreachable;
-                },
-            }
-        }
-    }
-};
-
-const Select = union(enum) {
-    exited: std.process.Child.WaitError!std.process.Child.Term,
-    message: std.Io.Cancelable!RiverProcess.Message,
-
-    fn waitChild(io: std.Io, child: *std.process.Child) std.process.Child.WaitError!std.process.Child.Term {
-        return child.wait(io);
-    }
-
-    fn getInboxMsg(io: std.Io, queue: *std.Io.Queue(RiverProcess.Message)) std.Io.Cancelable!RiverProcess.Message {
-        return queue.getOne(io) catch |e| switch (e) {
+        self.term = self.child.wait(io) catch |e| switch (e) {
             error.Canceled => return error.Canceled,
-            error.Closed => return error.Canceled,
+            else => {
+                log.err("failed to wait on river: {}", .{e});
+                return;
+            },
         };
+        log.info("river exited ({t})", .{std.meta.activeTag(self.term.?)});
     }
 };

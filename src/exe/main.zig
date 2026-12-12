@@ -58,5 +58,5 @@ pub fn main(init: std.process.Init) !void {
         .headless => try river_process.initHeadless(alloc, env_map, program_options),
         .drm, .nested => @panic("Not implemented"),
     }
-    defer river_process.deinit();
+    defer river_process.deinit(io);
 }
