@@ -10,12 +10,19 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
 
+    const stdx = b.addModule("stdx", .{
+        .root_source_file = b.path("src/stdx/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+
     const lib = b.addModule("lib", .{
         .root_source_file = b.path("src/lib/root.zig"),
         .target = target,
         .optimize = optimize,
         .imports = &.{
             .{ .name = "util", .module = util },
+            .{ .name = "stdx", .module = stdx },
         },
     });
 
@@ -27,6 +34,7 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
             .imports = &.{
                 .{ .name = "lib", .module = lib },
+                .{ .name = "stdx", .module = stdx },
             },
         }),
     });
@@ -42,9 +50,11 @@ pub fn build(b: *std.Build) void {
     const util_tests = b.addTest(.{ .root_module = util });
     const lib_tests = b.addTest(.{ .root_module = lib });
     const exe_tests = b.addTest(.{ .root_module = exe.root_module });
+    const stdx_tests = b.addTest(.{ .root_module = stdx });
 
     const test_step = b.step("test", "Run tests");
     test_step.dependOn(&b.addRunArtifact(util_tests).step);
     test_step.dependOn(&b.addRunArtifact(lib_tests).step);
     test_step.dependOn(&b.addRunArtifact(exe_tests).step);
+    test_step.dependOn(&b.addRunArtifact(stdx_tests).step);
 }

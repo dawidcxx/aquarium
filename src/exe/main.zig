@@ -2,12 +2,20 @@ const std = @import("std");
 const builtin = @import("builtin");
 
 const lib = @import("lib");
+const stdx = @import("stdx");
 
-const logger = std.log.scoped(.aquarium);
+const logger = std.log.scoped(.aqua);
 
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const env_map = init.environ_map;
+
+    // An inherited SIG_IGN would cause Linux to reap children automatically.
+    std.posix.sigaction(.CHLD, &.{
+        .handler = .{ .handler = std.posix.SIG.DFL },
+        .mask = std.posix.sigemptyset(),
+        .flags = 0,
+    }, null);
 
     const is_debug = switch (builtin.optimize) {
         .debug => true,
@@ -53,10 +61,32 @@ pub fn main(init: std.process.Init) !void {
         program_options.xdg_runtime_dir.path,
     });
 
-    var river_process: lib.RiverProcess = undefined;
-    switch (program_options.mode) {
-        .headless => try river_process.initHeadless(alloc, env_map, program_options),
-        .drm, .nested => @panic("Not implemented"),
+    switch (try run(io, alloc, env_map, program_options)) {
+        .shutdown => |signal| logger.info("received signal {t}, shutting down", .{try signal}),
+        .river => |term| logger.info("river exited: {any}", .{try term}),
     }
-    defer river_process.deinit(io);
+}
+
+const SessionEvent = union(enum) {
+    shutdown: std.Io.File.ReadStreamingError!std.posix.SIG,
+    river: lib.RiverProcess.RunError!std.process.Child.Term,
+};
+
+fn run(
+    io: std.Io,
+    gpa: std.mem.Allocator,
+    parent_env: *const std.process.Environ.Map,
+    program_options: lib.ProgramOptions,
+) !SessionEvent {
+    try stdx.signal.initCancelable(&.{ .INT, .TERM, .HUP });
+    defer stdx.signal.deinit();
+
+    var select_buf: [2]SessionEvent = undefined;
+    var select: std.Io.Select(SessionEvent) = .init(io, &select_buf);
+    defer select.cancelDiscard();
+
+    try select.concurrent(.shutdown, stdx.signal.waitCancelable, .{io});
+    try select.concurrent(.river, lib.RiverProcess.run, .{ io, gpa, parent_env, program_options });
+
+    return select.await();
 }
