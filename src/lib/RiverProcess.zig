@@ -21,11 +21,7 @@ pub const RiverProcess = struct {
 
     const State = enum(u8) { unspawned, spawned, polling, exited };
 
-    pub const Message = union(enum) {
-        kill: struct {
-            signal: *std.Io.Semaphore,
-        },
-    };
+    pub const Message = enum(u8) { kill };
 
     pub fn initHeadless(
         self: *Self,
@@ -64,12 +60,9 @@ pub const RiverProcess = struct {
         self.env.deinit();
     }
 
-    pub fn kill(self: *Self, io: std.Io) void {
-        assert(self.state.load(.acquire) == .polling);
-
-        var signal: std.Io.Semaphore = .{};
-        self.inbox.putOneUncancelable(io, .{ .kill = .{ .signal = &signal } }) catch return;
-        signal.waitUncancelable(io);
+    pub fn killAsync(self: *Self, io: std.Io) void {
+        assert(self.state.load(.acquire) != .unspawned);
+        self.inbox.putOneUncancelable(io, .kill) catch {};
     }
 
     pub fn spawn(self: *Self, io: std.Io) !void {
@@ -90,14 +83,14 @@ pub const RiverProcess = struct {
     pub fn poll(self: *Self, io: std.Io) std.Io.Cancelable!void {
         assert(self.state.load(.acquire) == .spawned);
         self.state.store(.polling, .release);
+        defer self.state.store(.exited, .release);
 
+        defer self.inbox.close(io);
         defer self.child.kill(io);
 
         var select_buf: [8]Select = undefined;
         var select: std.Io.Select(Select) = .init(io, &select_buf);
-        defer drainInbox(&self.inbox, io);
-        defer drainSelect(&select, io);
-        defer self.inbox.close(io);
+        defer select.cancelDiscard();
 
         select.concurrent(.exited, Select.waitChild, .{ io, &self.child }) catch unreachable;
         select.concurrent(.message, Select.getInboxMsg, .{ io, &self.inbox }) catch unreachable;
@@ -115,17 +108,12 @@ pub const RiverProcess = struct {
                         },
                     };
                     log.info("river exited ({t})", .{std.meta.activeTag(term)});
-                    self.state.store(.exited, .release);
                     return;
                 },
                 .message => |maybe_msg| {
                     const msg = try maybe_msg;
                     switch (msg) {
-                        .kill => |k| {
-                            std.posix.kill(-self.pid, std.posix.SIG.KILL) catch {};
-                            k.signal.post(io);
-                            self.state.store(.exited, .release);
-                        },
+                        .kill => std.posix.kill(-self.pid, std.posix.SIG.KILL) catch {},
                     }
                     select.concurrent(.message, Select.getInboxMsg, .{ io, &self.inbox }) catch unreachable;
                 },
@@ -149,23 +137,3 @@ const Select = union(enum) {
         };
     }
 };
-
-fn drainSelect(select: *std.Io.Select(Select), io: std.Io) void {
-    while (select.cancel()) |event| switch (event) {
-        .exited => {},
-        .message => |maybe_msg| if (maybe_msg) |msg| switch (msg) {
-            inline else => |m| m.signal.post(io),
-        } else |_| {},
-    };
-}
-
-fn drainInbox(inbox: *std.Io.Queue(RiverProcess.Message), io: std.Io) void {
-    var buf: [16]RiverProcess.Message = undefined;
-    while (true) {
-        const n = inbox.getUncancelable(io, &buf, 0) catch break;
-        if (n == 0) break;
-        for (buf[0..n]) |msg| switch (msg) {
-            inline else => |m| m.signal.post(io),
-        };
-    }
-}
