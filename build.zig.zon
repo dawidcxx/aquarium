@@ -3,10 +3,20 @@
     .version = "0.0.0",
     .fingerprint = 0x9f1091601e13e2dd,
     .minimum_zig_version = "0.17.1",
-    .dependencies = .{},
+    .dependencies = .{
+        .zio = .{
+            .url = "git+https://github.com/lalinsky/zio#f5e314ac18a15698b4b0f1b4d8fa4dba8718cd7b",
+            .hash = "zio-0.20.1-xHbVVPHUMAAFhaSlcS9Z0LVPQzRgGBb7dDm2Son0ELWB",
+        },
+        .wayland = .{
+            .url = "https://codeberg.org/ifreund/zig-wayland/archive/v0.7.0.tar.gz",
+            .hash = "wayland-0.7.0-lQa1kuP8AQD5dW7_o-VKLVD_QbqXe7Zob78r2su7Pyex",
+        },
+    },
     .paths = .{
         "build.zig",
         "build.zig.zon",
+        "protocol",
         "src",
     },
 }

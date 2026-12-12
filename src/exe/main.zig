@@ -1,13 +1,12 @@
 const std = @import("std");
 const builtin = @import("builtin");
+const zio = @import("zio");
 
 const lib = @import("lib");
-const stdx = @import("stdx");
 
 const logger = std.log.scoped(.aqua);
 
 pub fn main(init: std.process.Init) !void {
-    const io = init.io;
     const env_map = init.environ_map;
 
     // An inherited SIG_IGN would cause Linux to reap children automatically.
@@ -36,6 +35,9 @@ pub fn main(init: std.process.Init) !void {
         if (safe_allocator.deinit() != 0) std.process.exit(1);
     };
 
+    const runtime = try zio.Runtime.init(alloc, .{});
+    defer runtime.deinit();
+    const io = runtime.io();
     const argv = try init.minimal.args.toSlice(init.arena.allocator());
 
     const program_options = switch (lib.ProgramOptions.createFromArgsAndEnv(
@@ -64,13 +66,23 @@ pub fn main(init: std.process.Init) !void {
     switch (try run(io, alloc, env_map, program_options)) {
         .shutdown => |signal| logger.info("received signal {t}, shutting down", .{try signal}),
         .river => |term| logger.info("river exited: {any}", .{try term}),
+        .wayland => |result| try result,
     }
 }
 
 const SessionEvent = union(enum) {
-    shutdown: std.Io.File.ReadStreamingError!std.posix.SIG,
+    shutdown: std.Io.Cancelable!std.posix.SIG,
     river: lib.RiverProcess.RunError!std.process.Child.Term,
+    wayland: lib.RiverConnection.RunError!void,
 };
+
+fn waitForShutdown(interrupt: *zio.Signal, terminate: *zio.Signal, hangup: *zio.Signal) std.Io.Cancelable!std.posix.SIG {
+    return switch (try zio.select(.{ .interrupt = interrupt, .terminate = terminate, .hangup = hangup })) {
+        .interrupt => .INT,
+        .terminate => .TERM,
+        .hangup => .HUP,
+    };
+}
 
 fn run(
     io: std.Io,
@@ -78,15 +90,23 @@ fn run(
     parent_env: *const std.process.Environ.Map,
     program_options: lib.ProgramOptions,
 ) !SessionEvent {
-    try stdx.signal.initCancelable(&.{ .INT, .TERM, .HUP });
-    defer stdx.signal.deinit();
+    var interrupt = try zio.Signal.init(.interrupt);
+    defer interrupt.deinit();
+    var terminate = try zio.Signal.init(.terminate);
+    defer terminate.deinit();
+    var hangup = try zio.Signal.init(.hangup);
+    defer hangup.deinit();
 
-    var select_buf: [2]SessionEvent = undefined;
+    var commands: [32]lib.RiverConnection.Command = undefined;
+    var connection = lib.RiverConnection.init(&commands);
+
+    var select_buf: [3]SessionEvent = undefined;
     var select: std.Io.Select(SessionEvent) = .init(io, &select_buf);
     defer select.cancelDiscard();
 
-    try select.concurrent(.shutdown, stdx.signal.waitCancelable, .{io});
+    try select.concurrent(.shutdown, waitForShutdown, .{ &interrupt, &terminate, &hangup });
     try select.concurrent(.river, lib.RiverProcess.run, .{ io, gpa, parent_env, program_options });
+    try select.concurrent(.wayland, lib.RiverConnection.run, .{ &connection, io, gpa, program_options.xdg_runtime_dir });
 
     return select.await();
 }

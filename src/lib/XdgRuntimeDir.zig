@@ -28,6 +28,10 @@ pub const XdgRuntimeDir = struct {
         gpa.free(self.path);
     }
 
+    pub fn waylandSocketPath(self: XdgRuntimeDir, gpa: std.mem.Allocator) ![:0]const u8 {
+        return std.fmt.allocPrintSentinel(gpa, "{s}/wayland-1", .{self.path}, 0);
+    }
+
     pub fn ipcSocketPath(self: XdgRuntimeDir, gpa: std.mem.Allocator) ![:0]const u8 {
         return std.fmt.allocPrintSentinel(gpa, "{s}/aqua.sock", .{self.path}, 0);
     }

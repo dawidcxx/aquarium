@@ -1,8 +1,10 @@
 const std = @import("std");
+const Scanner = @import("wayland").Scanner;
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    const zio = b.dependency("zio", .{ .target = target, .optimize = optimize }).module("zio");
 
     const util = b.addModule("util", .{
         .root_source_file = b.path("src/util/root.zig"),
@@ -12,9 +14,26 @@ pub fn build(b: *std.Build) void {
 
     const stdx = b.addModule("stdx", .{
         .root_source_file = b.path("src/stdx/root.zig"),
+        .imports = &.{.{ .name = "zio", .module = zio }},
         .target = target,
         .optimize = optimize,
     });
+
+    const scanner = Scanner.create(b, .{});
+    scanner.addCustomProtocol(b.path("protocol/river-window-management-v1.xml"));
+    scanner.addCustomProtocol(b.path("protocol/wlr-virtual-pointer-unstable-v1.xml"));
+    scanner.addCustomProtocol(b.path("protocol/virtual-keyboard-unstable-v1.xml"));
+    scanner.generate("river_window_manager_v1", 7);
+    scanner.generate("zwlr_virtual_pointer_manager_v1", 2);
+    scanner.generate("zwp_virtual_keyboard_manager_v1", 1);
+    scanner.generate("wl_seat", 9);
+    scanner.generate("wl_output", 4);
+    const wayland = b.createModule(.{
+        .root_source_file = scanner.result,
+        .target = target,
+        .optimize = optimize,
+    });
+    wayland.linkSystemLibrary("wayland-client", .{});
 
     const lib = b.addModule("lib", .{
         .root_source_file = b.path("src/lib/root.zig"),
@@ -23,6 +42,7 @@ pub fn build(b: *std.Build) void {
         .imports = &.{
             .{ .name = "util", .module = util },
             .{ .name = "stdx", .module = stdx },
+            .{ .name = "wayland", .module = wayland },
         },
     });
 
@@ -34,7 +54,7 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
             .imports = &.{
                 .{ .name = "lib", .module = lib },
-                .{ .name = "stdx", .module = stdx },
+                .{ .name = "zio", .module = zio },
             },
         }),
     });

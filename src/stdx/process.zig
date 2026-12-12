@@ -1,16 +1,18 @@
 const std = @import("std");
+const zio = @import("zio");
 
 const linux = std.os.linux;
 
 pub const RunSupervisedError = std.process.SpawnError || std.process.Child.WaitError ||
-    std.Io.ConcurrentError || std.posix.UnexpectedError;
+    zio.ev.PipePoll.Error || zio.CompletionQueue.SubmitAndWaitError || std.posix.UnexpectedError;
 
 pub const RunSupervisedOptions = struct {
     argv: []const []const u8,
     environ_map: ?*const std.process.Environ.Map = null,
 };
 
-/// Kill the group on cancellation or when its leader exits.
+/// Run in a Zio task. Cancellation kills the group and reaps its leader
+/// before returning error.Canceled. Natural exit also stops the group.
 pub fn runSupervised(io: std.Io, options: RunSupervisedOptions) RunSupervisedError!std.process.Child.Term {
     var child = try std.process.spawn(io, .{
         .argv = options.argv,
@@ -22,26 +24,15 @@ pub fn runSupervised(io: std.Io, options: RunSupervisedOptions) RunSupervisedErr
 }
 
 fn waitGroup(io: std.Io, child: *std.process.Child) !std.process.Child.Term {
-    const result = watchAndStop(io, child.id.?);
+    const pid = child.id.?;
+    const result = observeExit(pid);
+    killAsync(pid);
 
     const previous = io.swapCancelProtection(.blocked);
     defer _ = io.swapCancelProtection(previous);
     const term = try child.wait(io);
     try result;
     return term;
-}
-
-fn watchAndStop(io: std.Io, pid: std.posix.pid_t) !void {
-    var exited: std.Io.Event = .unset;
-    var observer = io.concurrent(observeExit, .{ io, pid, &exited }) catch |err| {
-        killAsync(pid);
-        return err;
-    };
-
-    const result = exited.wait(io);
-    killAsync(pid);
-    try observer.await(io);
-    return result;
 }
 
 fn killAsync(pid: std.posix.pid_t) void {
@@ -51,20 +42,27 @@ fn killAsync(pid: std.posix.pid_t) void {
     };
 }
 
-// WNOWAIT keeps the leader's PID reserved until the group has been signaled.
-fn observeExit(io: std.Io, pid: std.posix.pid_t, exited: *std.Io.Event) !void {
-    defer exited.set(io);
-    var info: linux.siginfo_t = undefined;
-    const flags = linux.W.EXITED | linux.W.NOWAIT;
-    while (true) switch (linux.errno(linux.waitid(.PID, pid, &info, flags, null))) {
-        .SUCCESS => return,
-        .INTR => continue,
+// A pidfd becomes readable without reaping the leader, keeping its PGID reserved.
+fn observeExit(pid: std.posix.pid_t) !void {
+    const rc = linux.pidfd_open(pid, 0);
+    switch (linux.errno(rc)) {
+        .SUCCESS => {},
+        .MFILE => return error.ProcessFdQuotaExceeded,
+        .NFILE => return error.SystemFdQuotaExceeded,
+        .NOMEM => return error.SystemResources,
         else => |err| return std.posix.unexpectedErrno(err),
-    };
+    }
+    const fd: std.posix.fd_t = @intCast(rc);
+    defer _ = linux.close(fd);
+    var poll = zio.ev.PipePoll.init(fd, .read);
+    try zio.CompletionQueue.submitAndWait(&poll.c, .none);
+    try poll.getResult();
 }
 
 test "canceling waitGroup terminates and reaps a live child" {
-    const io = std.testing.io;
+    const runtime = try zio.Runtime.init(std.testing.allocator, .{});
+    defer runtime.deinit();
+    const io = runtime.io();
     var child = try std.process.spawn(io, .{
         .argv = &.{ "/bin/sh", "-c", "kill -STOP $$" },
         .pgid = 0,
@@ -83,7 +81,9 @@ test "canceling waitGroup terminates and reaps a live child" {
 }
 
 test "runSupervised preserves the natural exit status" {
-    const term = try runSupervised(std.testing.io, .{
+    const runtime = try zio.Runtime.init(std.testing.allocator, .{});
+    defer runtime.deinit();
+    const term = try runSupervised(runtime.io(), .{
         .argv = &.{ "/bin/sh", "-c", "exit 17" },
     });
     try std.testing.expectEqual(std.process.Child.Term{ .exited = 17 }, term);
