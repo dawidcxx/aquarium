@@ -1,3 +1,5 @@
+![A river flowing into an aquarium where little agents explore a desktop](assets/aquarium-banner.svg)
+
 # aqua
 
 Aqua is a headless Wayland compositor built around [River](https://codeberg.org/river/river). The goal is to give an LLM its own desktop where it can use ordinary Linux applications without taking over yours.
@@ -16,7 +18,7 @@ You'll need Linux, Zig 0.17.1, the Wayland client development files and a versio
 
 ```sh
 zig build
-./zig-out/bin/aqua
+./zig-out/bin/aquarium
 ```
 
 Aqua looks for `river` on your `PATH`. If you're running a local build, pass `--river-path=/path/to/river`.

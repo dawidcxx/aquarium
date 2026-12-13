@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 320" role="img" aria-labelledby="title description">
+  <title id="title">River into an aquarium</title>
+  <desc id="description">A little river flows into a glass aquarium where two fish-like agents explore desktop windows.</desc>
+  <defs>
+    <linearGradient id="water" x2="0" y2="1">
+      <stop stop-color="#a8e8e4"/>
+      <stop offset="1" stop-color="#58b9c2"/>
+    </linearGradient>
+    <clipPath id="tank">
+      <rect x="352" y="64" width="526" height="226" rx="26"/>
+    </clipPath>
+  </defs>
+  <rect width="960" height="320" rx="24" fill="#f3f6eb"/>
+
+  <!-- The river becomes the water in the tank. -->
+  <path d="M0 195c53-47 99-12 155-53s111-22 159-9 67-8 92-8v81c-49 14-93 1-137 14s-96 2-137 35S42 240 0 276Z" fill="#b5e8e5"/>
+  <path d="M0 224c53-47 99-12 155-53s111-22 159-9 67-8 92-8" fill="none" stroke="#57b9c1" stroke-width="8" stroke-linecap="round"/>
+  <path d="M40 195c38-16 60 11 100-10m57-37c24-13 48-15 76-5" fill="none" stroke="#fff" stroke-opacity=".8" stroke-width="5" stroke-linecap="round"/>
+  <path d="M56 105c15-25 43-25 58 0m-18 25c15-25 43-25 58 0" fill="none" stroke="#8ebeb0" stroke-width="7" stroke-linecap="round"/>
+  <path d="M159 68c14-23 42-23 56 0" fill="none" stroke="#8ebeb0" stroke-width="7" stroke-linecap="round"/>
+  <circle cx="293" cy="61" r="6" fill="#efb579"/>
+  <circle cx="270" cy="79" r="4" fill="#efb579"/>
+
+  <rect x="352" y="64" width="526" height="226" rx="26" fill="#e1f4ef" stroke="#397e88" stroke-width="7"/>
+  <g clip-path="url(#tank)">
+    <path d="M348 139q28-12 58 0t59 0 59 0 59 0 59 0 59 0 59 0 59 0 64 0v165H348Z" fill="url(#water)"/>
+    <path d="M354 139q28-12 58 0t59 0 59 0 59 0 59 0 59 0 59 0 59 0 64 0" fill="none" stroke="#fff" stroke-width="4" stroke-opacity=".85"/>
+    <path d="M351 271q120-20 240 0t290-3v40H351Z" fill="#eddbb6"/>
+    <path d="M399 270q-20-42-10-66m13 66q17-57 43-64m-42 64q-4-34 25-42m402 42q-10-55-1-77m-1 77q16-49 39-58" fill="none" stroke="#408d79" stroke-width="8" stroke-linecap="round"/>
+    <path d="M385 226q-25-18-5-30m42 45q30-18 19-33m379 13q-19-24-2-36m16 53q27-14 27-29" fill="none" stroke="#64ab82" stroke-width="7" stroke-linecap="round"/>
+    <ellipse cx="474" cy="276" rx="18" ry="7" fill="#e7b994"/>
+    <ellipse cx="764" cy="278" rx="25" ry="8" fill="#e7b994"/>
+
+    <!-- A tiny desktop, with one agent looking at a window. -->
+    <rect x="566" y="149" width="136" height="94" rx="10" fill="#fffdf3" stroke="#397e88" stroke-width="5"/>
+    <path d="M568 172h132" stroke="#397e88" stroke-width="5"/>
+    <circle cx="582" cy="160" r="4" fill="#ea9b91"/>
+    <circle cx="595" cy="160" r="4" fill="#f3cf83"/>
+    <circle cx="608" cy="160" r="4" fill="#94c9a5"/>
+    <rect x="581" y="184" width="50" height="44" rx="5" fill="#c2e9df"/>
+    <path d="M645 190h40m-40 12h33m-33 12h23" stroke="#9bbeb5" stroke-width="5" stroke-linecap="round"/>
+    <path d="m683 231 17 20 1-10 10-1Z" fill="#fefcf3" stroke="#397e88" stroke-width="3" stroke-linejoin="round"/>
+
+    <!-- The agents are fish with little headset antennas. -->
+    <path d="m490 192-25-18v36Z" fill="#e9a485" stroke="#397e88" stroke-width="4" stroke-linejoin="round"/>
+    <ellipse cx="511" cy="192" rx="34" ry="25" fill="#f1b58d" stroke="#397e88" stroke-width="4"/>
+    <path d="M500 168v-15m20 15v-15" stroke="#397e88" stroke-width="4" stroke-linecap="round"/>
+    <circle cx="500" cy="151" r="4" fill="#397e88"/>
+    <circle cx="520" cy="151" r="4" fill="#397e88"/>
+    <circle cx="522" cy="187" r="3" fill="#264e59"/>
+    <path d="M526 200q6 5 12 0" fill="none" stroke="#264e59" stroke-width="2.5" stroke-linecap="round"/>
+    <circle cx="503" cy="203" r="5" fill="#e39182" opacity=".8"/>
+    <path d="m736 190-20-15v30Z" fill="#b6a7d6" stroke="#397e88" stroke-width="4" stroke-linejoin="round"/>
+    <ellipse cx="754" cy="190" rx="30" ry="22" fill="#d0c0e8" stroke="#397e88" stroke-width="4"/>
+    <path d="M746 169v-13m18 13v-13" stroke="#397e88" stroke-width="4" stroke-linecap="round"/>
+    <circle cx="746" cy="154" r="4" fill="#397e88"/>
+    <circle cx="764" cy="154" r="4" fill="#397e88"/>
+    <circle cx="763" cy="185" r="3" fill="#264e59"/>
+    <path d="M767 198q5 4 9 0" fill="none" stroke="#264e59" stroke-width="2.5" stroke-linecap="round"/>
+    <circle cx="457" cy="148" r="5" fill="none" stroke="#fff" stroke-width="3"/>
+    <circle cx="479" cy="118" r="7" fill="none" stroke="#fff" stroke-width="3"/>
+    <circle cx="788" cy="132" r="5" fill="none" stroke="#fff" stroke-width="3"/>
+    <circle cx="809" cy="110" r="8" fill="none" stroke="#fff" stroke-width="3"/>
+  </g>
+  <path d="M373 104v94m0 14v20" stroke="#fff" stroke-opacity=".55" stroke-width="7" stroke-linecap="round"/>
+  <path d="M849 88v27" stroke="#fff" stroke-opacity=".65" stroke-width="7" stroke-linecap="round"/>
+</svg>

@@ -78,7 +78,7 @@ pub const ProgramOptions = struct {
     }
 
     pub const help_text =
-        \\Usage: aqua [options]
+        \\Usage: aquarium [options]
         \\
         \\Options:
         \\  -h, --help                Show this help message and exit
