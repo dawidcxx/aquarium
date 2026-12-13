@@ -1,6 +1,6 @@
 const std = @import("std");
 
-const util = @import("util");
+const Uuid = @import("stdx").Uuid;
 
 pub const XdgRuntimeDir = struct {
     path: [:0]const u8,
@@ -14,7 +14,7 @@ pub const XdgRuntimeDir = struct {
 
         const path = try std.fmt.allocPrintSentinel(gpa, "{s}/aqua-{f}", .{
             base,
-            util.Uuid.v4(io),
+            Uuid.v4(io),
         }, 0);
         errdefer gpa.free(path);
 

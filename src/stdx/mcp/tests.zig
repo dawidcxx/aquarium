@@ -19,6 +19,11 @@ const Context = struct {
         const args = try req.decode(struct { text: []const u8 });
         return req.toolResult(args);
     }
+
+    fn fail(_: *Context, req: mcp.Request) !mcp.Response {
+        _ = try req.decode(struct {});
+        return req.toolError("Input device unavailable");
+    }
 };
 
 test "stdio discovery, concurrent tool dispatch, cancellation and EOF" {
@@ -42,14 +47,21 @@ test "stdio discovery, concurrent tool dispatch, cancellation and EOF" {
         .name = "test",
         .version = "1",
         .methods = &.{.{ .name = "wait", .handle = Context.wait }},
-        .tools = &.{.{
-            .name = "echo",
-            .description = "Echo a string",
-            .input_schema =
-            \\{"type":"object","properties":{"text":{"type":"string"}}}
-            ,
-            .handle = Context.echo,
-        }},
+        .tools = &.{
+            .{
+                .name = "echo",
+                .description = "Echo a string",
+                .input_schema =
+                \\{"type":"object","properties":{"text":{"type":"string"}}}
+                ,
+                .handle = Context.echo,
+            },
+            .{
+                .name = "fail",
+                .description = "Report an execution failure",
+                .handle = Context.fail,
+            },
+        },
     };
     var task = try io.concurrent(Server.run, .{ server, io, testing.allocator, peer, peer });
     defer task.cancel(io) catch {};
@@ -81,6 +93,25 @@ test "stdio discovery, concurrent tool dispatch, cancellation and EOF" {
     try testing.expectEqual(2, echo.object.get("id").?.integer);
     const data = echo.object.get("result").?.object.get("structuredContent").?;
     try testing.expectEqualStrings("a\nb", data.object.get("text").?.string);
+
+    try client.writeStreamingAll(io,
+        \\{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"fail","arguments":{}}}
+        \\
+    );
+    const failed = try receive(&reader.interface, arena.allocator());
+    try testing.expectEqual(3, failed.object.get("id").?.integer);
+    try testing.expect(!failed.object.contains("error"));
+    const failure = failed.object.get("result").?.object;
+    try testing.expect(failure.get("isError").?.bool);
+    try testing.expectEqualStrings("Input device unavailable", failure.get("content").?.array.items[0].object.get("text").?.string);
+
+    try client.writeStreamingAll(io,
+        \\{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"echo","arguments":{}}}
+        \\
+    );
+    const invalid = try receive(&reader.interface, arena.allocator());
+    try testing.expectEqual(4, invalid.object.get("id").?.integer);
+    try testing.expectEqual(-32602, invalid.object.get("error").?.object.get("code").?.integer);
 
     try client.writeStreamingAll(io,
         \\{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"pending"}}

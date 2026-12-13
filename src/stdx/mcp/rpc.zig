@@ -34,6 +34,15 @@ pub const Request = struct {
         });
     }
 
+    /// An expected tool execution failure, distinct from a JSON-RPC error.
+    pub fn toolError(self: Request, message: []const u8) !Response {
+        return self.result(.{
+            .resultType = "complete",
+            .content = .{.{ .type = "text", .text = message }},
+            .isError = true,
+        });
+    }
+
     pub fn failure(self: Request, code: i32, message: []const u8) !Response {
         return encode(self.arena, .{
             .jsonrpc = "2.0",

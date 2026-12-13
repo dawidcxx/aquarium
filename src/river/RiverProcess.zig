@@ -1,7 +1,7 @@
 const std = @import("std");
 const stdx = @import("stdx");
 
-const ProgramOptions = @import("ProgramOptions.zig").ProgramOptions;
+const ProgramOptions = @import("lib").ProgramOptions;
 
 pub const RiverProcess = struct {
     pub const RunError = stdx.process.RunSupervisedError || std.mem.Allocator.Error || error{UnsupportedMode};

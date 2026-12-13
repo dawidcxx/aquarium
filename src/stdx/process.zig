@@ -15,7 +15,13 @@ pub const RunSupervisedOptions = struct {
 /// Run in a Zio task. Cancellation kills the group and reaps its leader
 /// before returning error.Canceled. Natural exit also stops the group.
 pub fn runSupervised(io: std.Io, options: RunSupervisedOptions) RunSupervisedError!std.process.Child.Term {
-    var child = try std.process.spawn(io, .{
+    var child = try spawnGroup(io, options);
+    return waitGroup(io, &child);
+}
+
+/// Start a process group. The caller must pass the returned child to waitGroup.
+pub fn spawnGroup(io: std.Io, options: RunSupervisedOptions) std.process.SpawnError!std.process.Child {
+    return std.process.spawn(io, .{
         .argv = options.argv,
         .environ_map = options.environ_map,
         .stdin = .ignore,
@@ -25,10 +31,10 @@ pub fn runSupervised(io: std.Io, options: RunSupervisedOptions) RunSupervisedErr
         },
         .pgid = 0,
     });
-    return waitGroup(io, &child);
 }
 
-fn waitGroup(io: std.Io, child: *std.process.Child) !std.process.Child.Term {
+/// On exit or cancellation, terminate the process group and reap its leader.
+pub fn waitGroup(io: std.Io, child: *std.process.Child) RunSupervisedError!std.process.Child.Term {
     const pid = child.id.?;
     const result = observeExit(pid);
     killAsync(pid);

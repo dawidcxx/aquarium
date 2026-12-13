@@ -3,6 +3,7 @@ const net = @import("stdx").net;
 const client = @import("wayland").client;
 const wl = client.wl;
 const Manager = client.river.WindowManagerV1;
+const MouseMove = @import("lib").AppEventBus.MouseMove;
 
 pub const WaylandClient = struct {
     gpa: std.mem.Allocator,
@@ -10,6 +11,7 @@ pub const WaylandClient = struct {
     registry: *wl.Registry,
     manager: ?*Manager = null,
     pointer_manager: ?*client.zwlr.VirtualPointerManagerV1 = null,
+    pointer: ?*client.zwlr.VirtualPointerV1 = null,
     keyboard_manager: ?*client.zwp.VirtualKeyboardManagerV1 = null,
     seat: ?*wl.Seat = null,
     output: ?*wl.Output = null,
@@ -29,6 +31,7 @@ pub const WaylandClient = struct {
     }
 
     pub fn deinit(self: *WaylandClient) void {
+        if (self.pointer) |pointer| pointer.destroy();
         for (self.children.items) |proxy| proxy.destroy();
         self.children.deinit(self.gpa);
         inline for (.{ self.manager, self.pointer_manager, self.keyboard_manager, self.seat, self.output }) |proxy| {
@@ -40,6 +43,26 @@ pub const WaylandClient = struct {
 
     pub fn requestManage(self: *WaylandClient) void {
         self.manager.?.manageDirty();
+    }
+
+    /// Queue motion and its frame on the actor-owned connection. Completion
+    /// acknowledges submission, not delivery to an application or a new frame.
+    pub fn mouseMove(self: *WaylandClient, io: std.Io, position: MouseMove) MouseMove.Result {
+        if (!position.valid()) return error.InvalidCoordinates;
+        if (self.pointer == null) {
+            const manager = self.pointer_manager orelse return error.InputUnavailable;
+            const seat = self.seat orelse return error.InputUnavailable;
+            const output = self.output orelse return error.InputUnavailable;
+            self.pointer = if (wl.Proxy.getVersion(@ptrCast(manager)) >= 2)
+                try manager.createVirtualPointerWithOutput(seat, output)
+            else
+                try manager.createVirtualPointer(seat);
+        }
+        const pointer = self.pointer.?;
+        const time: u32 = @truncate(@as(u64, @intCast(std.Io.Clock.awake.now(io).toMilliseconds())));
+        const extent = 1_000_000;
+        pointer.motionAbsolute(time, @intFromFloat(position.x * extent), @intFromFloat(position.y * extent), extent, extent);
+        pointer.frame();
     }
 
     /// Only the actor reads the display. Call once after the stream becomes readable.

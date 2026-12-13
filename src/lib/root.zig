@@ -1,9 +1,8 @@
 const std = @import("std");
 
+pub const AppEventBus = @import("AppEventBus.zig").AppEventBus;
 pub const ProgramOptions = @import("ProgramOptions.zig").ProgramOptions;
-pub const RiverProcess = @import("RiverProcess.zig").RiverProcess;
-pub const RiverConnection = @import("river").RiverConnection;
-pub const McpServer = @import("McpServer.zig").McpServer;
+pub const Session = @import("Session.zig").Session;
 pub const XdgRuntimeDir = @import("XdgRuntimeDir.zig").XdgRuntimeDir;
 
 test "lib" {

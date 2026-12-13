@@ -6,12 +6,6 @@ pub fn build(b: *std.Build) void {
     const optimize = b.standardOptimizeOption(.{});
     const zio = b.dependency("zio", .{ .target = target, .optimize = optimize }).module("zio");
 
-    const util = b.addModule("util", .{
-        .root_source_file = b.path("src/util/root.zig"),
-        .target = target,
-        .optimize = optimize,
-    });
-
     const stdx = b.addModule("stdx", .{
         .root_source_file = b.path("src/stdx/root.zig"),
         .imports = &.{.{ .name = "zio", .module = zio }},
@@ -35,31 +29,47 @@ pub fn build(b: *std.Build) void {
     });
     wayland.linkSystemLibrary("wayland-client", .{});
 
-    const mcp = b.addModule("mcp", .{
-        .root_source_file = b.path("src/mcp/root.zig"),
+    const stdx_mcp = b.addModule("stdx_mcp", .{
+        .root_source_file = b.path("src/stdx/mcp/root.zig"),
         .target = target,
         .optimize = optimize,
-    });
-
-    const river = b.addModule("river", .{
-        .root_source_file = b.path("src/river/RiverConnection.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{
-            .{ .name = "stdx", .module = stdx },
-            .{ .name = "wayland", .module = wayland },
-        },
     });
 
     const lib = b.addModule("lib", .{
         .root_source_file = b.path("src/lib/root.zig"),
         .target = target,
         .optimize = optimize,
+        .imports = &.{.{ .name = "stdx", .module = stdx }},
+    });
+
+    const river = b.addModule("river", .{
+        .root_source_file = b.path("src/river/root.zig"),
+        .target = target,
+        .optimize = optimize,
         .imports = &.{
-            .{ .name = "util", .module = util },
+            .{ .name = "lib", .module = lib },
             .{ .name = "stdx", .module = stdx },
-            .{ .name = "river", .module = river },
-            .{ .name = "mcp", .module = mcp },
+            .{ .name = "wayland", .module = wayland },
+        },
+    });
+
+    const mcp = b.addModule("mcp", .{
+        .root_source_file = b.path("src/mcp/McpServer.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "lib", .module = lib },
+            .{ .name = "stdx_mcp", .module = stdx_mcp },
+        },
+    });
+
+    const process_supervisor = b.addModule("process_supervisor", .{
+        .root_source_file = b.path("src/process_supervisor/ProcessSupervisor.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "lib", .module = lib },
+            .{ .name = "stdx", .module = stdx },
         },
     });
 
@@ -71,6 +81,9 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
             .imports = &.{
                 .{ .name = "lib", .module = lib },
+                .{ .name = "river", .module = river },
+                .{ .name = "mcp", .module = mcp },
+                .{ .name = "process_supervisor", .module = process_supervisor },
                 .{ .name = "zio", .module = zio },
             },
         }),
@@ -84,16 +97,14 @@ pub fn build(b: *std.Build) void {
     const run_step = b.step("run", "Run aquarium");
     run_step.dependOn(&run_cmd.step);
 
-    const util_tests = b.addTest(.{ .root_module = util });
     const lib_tests = b.addTest(.{ .root_module = lib });
     const exe_tests = b.addTest(.{ .root_module = exe.root_module });
     const stdx_tests = b.addTest(.{ .root_module = stdx });
-    const mcp_tests = b.addRunArtifact(b.addTest(.{ .root_module = mcp }));
+    const mcp_tests = b.addRunArtifact(b.addTest(.{ .root_module = stdx_mcp }));
     b.step("test-mcp", "Run standalone MCP tests").dependOn(&mcp_tests.step);
 
     const test_step = b.step("test", "Run tests");
     test_step.dependOn(&mcp_tests.step);
-    test_step.dependOn(&b.addRunArtifact(util_tests).step);
     test_step.dependOn(&b.addRunArtifact(lib_tests).step);
     test_step.dependOn(&b.addRunArtifact(exe_tests).step);
     test_step.dependOn(&b.addRunArtifact(stdx_tests).step);

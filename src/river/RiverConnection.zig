@@ -2,32 +2,24 @@ const std = @import("std");
 const Io = std.Io;
 const net = @import("stdx").net;
 const WaylandClient = @import("WaylandClient.zig").WaylandClient;
+const lib = @import("lib");
+const AppEventBus = lib.AppEventBus;
 
 pub const RiverConnection = struct {
-    pub const Command = enum(u8) { request_manage };
+    pub const Command = AppEventBus.WaylandCommand;
     pub const RunError = Io.net.UnixAddress.InitError || Io.net.UnixAddress.ConnectError ||
         Io.ConcurrentError || net.WaitError || WaylandClient.Error ||
         Io.QueueClosedError || error{ ConnectFailed, WaylandSocketTimeout, WaylandHandshakeTimeout };
-    const Queue = Io.Queue(Command);
     const Event = union(enum) {
         readable: net.WaitError!void,
         writable: net.WaitError!void,
         command: (Io.Cancelable || Io.QueueClosedError)!Command,
     };
 
-    commands: Queue,
-    ready: Io.Event = .unset,
+    bus: *AppEventBus,
 
-    pub fn init(buffer: []Command) RiverConnection {
-        return .{ .commands = .init(buffer) };
-    }
-
-    pub fn send(self: *RiverConnection, io: Io, command: Command) !void {
-        try self.commands.putOne(io, command);
-    }
-
-    pub fn run(self: *RiverConnection, io: Io, gpa: std.mem.Allocator, path: []const u8) RunError!void {
-        defer self.commands.close(io);
+    pub fn run(self: *RiverConnection, io: Io, gpa: std.mem.Allocator, path: []const u8, ready: *Io.Event) RunError!void {
+        defer self.bus.closeWayland(io);
         const deadline = Io.Clock.awake.now(io).addDuration(.fromSeconds(5));
         const stream = try connect(io, path, deadline);
         defer stream.close(io);
@@ -37,7 +29,18 @@ pub const RiverConnection = struct {
 
         var buf: [3]Event = undefined;
         var select: Io.Select(Event) = .init(io, &buf);
-        defer select.cancelDiscard();
+        // A receive may already have accepted a request when another event
+        // ends the actor. Complete those requests instead of discarding them.
+        defer while (select.cancel()) |event| {
+            switch (event) {
+                .command => |result| if (result) |command| {
+                    switch (command) {
+                        .mouse_move => |request| request.complete(io, error.Canceled),
+                    }
+                } else |_| {},
+                else => {},
+            }
+        };
 
         const startup: Io.Timeout = .{ .deadline = .{ .clock = .awake, .raw = deadline } };
         try select.concurrent(.readable, net.wait, .{ stream, .recv, .fromStd(startup) });
@@ -49,7 +52,7 @@ pub const RiverConnection = struct {
                     try select.concurrent(.writable, net.wait, .{ stream, .send, .none });
                     waiting_writable = true;
                 } else if (client.ready and !waiting_command) {
-                    try select.concurrent(.command, Queue.getOne, .{ &self.commands, io });
+                    try select.concurrent(.command, AppEventBus.receiveWayland, .{ self.bus, io });
                     waiting_command = true;
                 }
             }
@@ -61,7 +64,7 @@ pub const RiverConnection = struct {
                     };
                     const was_ready = client.ready;
                     try client.dispatch();
-                    if (!was_ready and client.ready) self.ready.set(io);
+                    if (!was_ready and client.ready) ready.set(io);
                     if (!client.ready and Io.Clock.awake.now(io).compare(.gte, deadline))
                         return error.WaylandHandshakeTimeout;
                     try select.concurrent(.readable, net.wait, .{ stream, .recv, if (client.ready) .none else .fromStd(startup) });
@@ -73,7 +76,7 @@ pub const RiverConnection = struct {
                 .command => |result| {
                     waiting_command = false;
                     switch (try result) {
-                        .request_manage => client.requestManage(),
+                        .mouse_move => |request| request.complete(io, client.mouseMove(io, request.payload)),
                     }
                 },
             }
