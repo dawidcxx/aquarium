@@ -9,6 +9,7 @@ pub const RunSupervisedError = std.process.SpawnError || std.process.Child.WaitE
 pub const RunSupervisedOptions = struct {
     argv: []const []const u8,
     environ_map: ?*const std.process.Environ.Map = null,
+    stdout: enum { inherit, ignore } = .inherit,
 };
 
 /// Run in a Zio task. Cancellation kills the group and reaps its leader
@@ -18,6 +19,10 @@ pub fn runSupervised(io: std.Io, options: RunSupervisedOptions) RunSupervisedErr
         .argv = options.argv,
         .environ_map = options.environ_map,
         .stdin = .ignore,
+        .stdout = switch (options.stdout) {
+            .inherit => .inherit,
+            .ignore => .ignore,
+        },
         .pgid = 0,
     });
     return waitGroup(io, &child);

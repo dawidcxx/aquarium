@@ -35,6 +35,22 @@ pub fn build(b: *std.Build) void {
     });
     wayland.linkSystemLibrary("wayland-client", .{});
 
+    const mcp = b.addModule("mcp", .{
+        .root_source_file = b.path("src/mcp/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+
+    const river = b.addModule("river", .{
+        .root_source_file = b.path("src/river/RiverConnection.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "stdx", .module = stdx },
+            .{ .name = "wayland", .module = wayland },
+        },
+    });
+
     const lib = b.addModule("lib", .{
         .root_source_file = b.path("src/lib/root.zig"),
         .target = target,
@@ -42,7 +58,8 @@ pub fn build(b: *std.Build) void {
         .imports = &.{
             .{ .name = "util", .module = util },
             .{ .name = "stdx", .module = stdx },
-            .{ .name = "wayland", .module = wayland },
+            .{ .name = "river", .module = river },
+            .{ .name = "mcp", .module = mcp },
         },
     });
 
@@ -71,8 +88,11 @@ pub fn build(b: *std.Build) void {
     const lib_tests = b.addTest(.{ .root_module = lib });
     const exe_tests = b.addTest(.{ .root_module = exe.root_module });
     const stdx_tests = b.addTest(.{ .root_module = stdx });
+    const mcp_tests = b.addRunArtifact(b.addTest(.{ .root_module = mcp }));
+    b.step("test-mcp", "Run standalone MCP tests").dependOn(&mcp_tests.step);
 
     const test_step = b.step("test", "Run tests");
+    test_step.dependOn(&mcp_tests.step);
     test_step.dependOn(&b.addRunArtifact(util_tests).step);
     test_step.dependOn(&b.addRunArtifact(lib_tests).step);
     test_step.dependOn(&b.addRunArtifact(exe_tests).step);

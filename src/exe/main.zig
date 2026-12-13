@@ -67,6 +67,7 @@ pub fn main(init: std.process.Init) !void {
         .shutdown => |signal| logger.info("received signal {t}, shutting down", .{try signal}),
         .river => |term| logger.info("river exited: {any}", .{try term}),
         .wayland => |result| try result,
+        .mcp => |result| try result,
     }
 }
 
@@ -74,6 +75,7 @@ const SessionEvent = union(enum) {
     shutdown: std.Io.Cancelable!std.posix.SIG,
     river: lib.RiverProcess.RunError!std.process.Child.Term,
     wayland: lib.RiverConnection.RunError!void,
+    mcp: lib.McpServer.RunError!void,
 };
 
 fn waitForShutdown(interrupt: *zio.Signal, terminate: *zio.Signal, hangup: *zio.Signal) std.Io.Cancelable!std.posix.SIG {
@@ -99,14 +101,18 @@ fn run(
 
     var commands: [32]lib.RiverConnection.Command = undefined;
     var connection = lib.RiverConnection.init(&commands);
+    const path = try program_options.xdg_runtime_dir.waylandSocketPath(gpa);
+    defer gpa.free(path);
+    var server: lib.McpServer = .{ .river = &connection, .options = program_options };
 
-    var select_buf: [3]SessionEvent = undefined;
+    var select_buf: [4]SessionEvent = undefined;
     var select: std.Io.Select(SessionEvent) = .init(io, &select_buf);
     defer select.cancelDiscard();
 
     try select.concurrent(.shutdown, waitForShutdown, .{ &interrupt, &terminate, &hangup });
     try select.concurrent(.river, lib.RiverProcess.run, .{ io, gpa, parent_env, program_options });
-    try select.concurrent(.wayland, lib.RiverConnection.run, .{ &connection, io, gpa, program_options.xdg_runtime_dir });
+    try select.concurrent(.wayland, lib.RiverConnection.run, .{ &connection, io, gpa, path });
+    try select.concurrent(.mcp, lib.McpServer.run, .{ &server, io, gpa });
 
     return select.await();
 }

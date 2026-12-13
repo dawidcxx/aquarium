@@ -2,7 +2,6 @@ const std = @import("std");
 const Io = std.Io;
 const net = @import("stdx").net;
 const WaylandClient = @import("WaylandClient.zig").WaylandClient;
-const XdgRuntimeDir = @import("XdgRuntimeDir.zig").XdgRuntimeDir;
 
 pub const RiverConnection = struct {
     pub const Command = enum(u8) { request_manage };
@@ -17,6 +16,7 @@ pub const RiverConnection = struct {
     };
 
     commands: Queue,
+    ready: Io.Event = .unset,
 
     pub fn init(buffer: []Command) RiverConnection {
         return .{ .commands = .init(buffer) };
@@ -26,10 +26,8 @@ pub const RiverConnection = struct {
         try self.commands.putOne(io, command);
     }
 
-    pub fn run(self: *RiverConnection, io: Io, gpa: std.mem.Allocator, dir: XdgRuntimeDir) RunError!void {
+    pub fn run(self: *RiverConnection, io: Io, gpa: std.mem.Allocator, path: []const u8) RunError!void {
         defer self.commands.close(io);
-        const path = try dir.waylandSocketPath(gpa);
-        defer gpa.free(path);
         const deadline = Io.Clock.awake.now(io).addDuration(.fromSeconds(5));
         const stream = try connect(io, path, deadline);
         defer stream.close(io);
@@ -61,7 +59,9 @@ pub const RiverConnection = struct {
                         error.Timeout => return error.WaylandHandshakeTimeout,
                         else => return err,
                     };
+                    const was_ready = client.ready;
                     try client.dispatch();
+                    if (!was_ready and client.ready) self.ready.set(io);
                     if (!client.ready and Io.Clock.awake.now(io).compare(.gte, deadline))
                         return error.WaylandHandshakeTimeout;
                     try select.concurrent(.readable, net.wait, .{ stream, .recv, if (client.ready) .none else .fromStd(startup) });

@@ -33,6 +33,7 @@ pub const RiverProcess = struct {
 
         return stdx.process.runSupervised(io, .{
             .argv = &.{options.river_path},
+            .stdout = .ignore,
             .environ_map = &env,
         });
     }
