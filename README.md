@@ -28,11 +28,52 @@ adds UI labels such as `button`, `input` and `menu` using the same on-device
 models as the original demo. See [docs/mcp.md](docs/mcp.md) for the interface
 and an example workflow.
 
-## Try it
+## Install on NixOS
+
+Keep your existing `nixpkgs` input and add Aquarium's overlay in `flake.nix`:
+
+```nix
+{
+  # ... your existing inputs ...
+  inputs.aquarium.url = "github:dawidcxx/aquarium";
+  inputs.aquarium.inputs.nixpkgs.follows = "nixpkgs";
+
+  outputs = { nixpkgs, aquarium, ... }: {
+    nixosConfigurations.yourhostname = nixpkgs.lib.nixosSystem {
+      system = "x86_64-linux";
+      modules = [
+        ./configuration.nix
+        { nixpkgs.overlays = [ aquarium.overlays.default ]; }
+      ];
+    };
+  };
+}
+```
+
+Then add `pkgs.aquarium` in `configuration.nix`:
+
+```nix
+{ pkgs, ... }: {
+  environment.systemPackages = [ pkgs.aquarium ];
+}
+```
+
+After rebuilding, run `aquarium` or use it as your MCP server command.
+The overlay uses River from your `nixpkgs` and includes it with Aquarium.
+You don't need to install River separately.
+
+To try Aquarium without installing, run `nix run github:dawidcxx/aquarium`.
+
+## Build from source
+
+With Nix, run `nix develop` in the repository root, then `zig build` and
+`zig build test`. If you use direnv, run `direnv allow` once to load the
+shell automatically.
 
 You'll need Linux, Zig 0.17.1, pkg-config, development files for Wayland,
-libxkbcommon, libsystemd and ncnn, and River with `river-window-management-v1`.
-Aquarium captures pixels directly over Wayland.
+libxkbcommon, libsystemd and ncnn. At runtime, Aquarium needs River with
+`river-window-management-v1`. We test against **River 0.5.2**, the version
+in Aquarium's `flake.lock`.
 
 For accessibility, install `dbus-daemon` and `at-spi2-core`. If your distro
 puts `at-spi2-registryd` outside the usual locations, set
@@ -45,7 +86,9 @@ zig build
 
 Aquarium looks for `river` on your `PATH`. If you're running a local build, pass `--river-path=/path/to/river`.
 
-To try it by hand, paste this line into the running process:
+## Try it
+
+Run `aquarium` and paste this line into the running process:
 
 ```json
 {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"session_info"}}
