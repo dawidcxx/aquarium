@@ -13,7 +13,7 @@ For example, you could ask a model to open a spreadsheet, make a chart and paste
 Aquarium starts River with one virtual display and speaks MCP over stdio. The
 tools cover the whole observe/act/verify loop:
 
-- **Session:** `session_info`, `spawn_client`
+- **Session and programs:** `session_info`, `spawn_client`, `list_programs`, `program_tail`
 - **Windows:** `list_windows`, `focus_window`, `close_window`, `wait_for`
 - **Pointer and keyboard:** `mouse_move`, `mouse_click`, `mouse_scroll`,
   `mouse_drag`, `press_key`, `type_text`
@@ -100,7 +100,7 @@ If you have `foot` installed, you can launch it from MCP:
 {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"spawn_client","arguments":{"argv":["foot"]}}}
 ```
 
-`spawn_client` returns the process ID as soon as the process starts. Press Ctrl+D in Aquarium's terminal to end the session and stop the clients it launched.
+`spawn_client` returns `pid` and `launch_id` as soon as the process starts. It accepts `cwd`, `env` and `backend:"xwayland"` for X11 clients. `list_programs` keeps every launch for the session, including failures. Use `program_tail` with the launch ID to read recent stdout or stderr. Press Ctrl+D in Aquarium's terminal to end the session and stop the clients it launched.
 
 To move the pointer to the center of the virtual display:
 

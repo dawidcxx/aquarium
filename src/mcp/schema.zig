@@ -1,4 +1,10 @@
 //! JSON schemas advertised through tools/list.
+pub const spawn =
+    \\{"type":"object","properties":{"argv":{"type":"array","items":{"type":"string"},"minItems":1},"cwd":{"type":"string","pattern":"^/"},"env":{"type":"object","additionalProperties":{"type":"string"},"description":"Per-client overrides. Display, runtime and session bus variables are reserved."},"backend":{"enum":["wayland","xwayland"],"default":"wayland"}},"required":["argv"],"additionalProperties":false}
+;
+pub const tail =
+    \\{"type":"object","properties":{"launch_id":{"type":"integer","minimum":1},"stream":{"enum":["stdout","stderr"],"default":"stderr"},"max_bytes":{"type":"integer","minimum":1,"maximum":16384,"default":4096}},"required":["launch_id"],"additionalProperties":false}
+;
 const object = "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{";
 const end = "}}";
 const required = "},\"required\":";

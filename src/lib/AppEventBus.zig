@@ -6,13 +6,29 @@ const desktop = @import("Desktop.zig");
 pub const AppEventBus = struct {
     pub const Spawn = struct {
         argv: []const []const u8,
+        cwd: ?[]const u8 = null,
+        env: []const Variable = &.{},
+        backend: Backend = .wayland,
 
-        pub const Result = (std.process.SpawnError || Io.ConcurrentError || Io.QueueClosedError)!std.process.Child.Id;
+        pub const Backend = enum { wayland, xwayland };
+        pub const Variable = struct { key: []const u8, value: []const u8 };
+        pub const Started = struct { pid: std.process.Child.Id, launch_id: usize };
+        pub const Result = SpawnError!Started;
 
         pub fn clone(self: Spawn, alloc: std.mem.Allocator) std.mem.Allocator.Error!Spawn {
             const argv = try alloc.alloc([]const u8, self.argv.len);
             for (argv, self.argv) |*arg, source| arg.* = try alloc.dupe(u8, source);
-            return .{ .argv = argv };
+            const env = try alloc.alloc(Variable, self.env.len);
+            for (env, self.env) |*dest, src| dest.* = .{
+                .key = try alloc.dupe(u8, src.key),
+                .value = try alloc.dupe(u8, src.value),
+            };
+            return .{
+                .argv = argv,
+                .cwd = if (self.cwd) |cwd| try alloc.dupe(u8, cwd) else null,
+                .env = env,
+                .backend = self.backend,
+            };
         }
     };
 
@@ -66,7 +82,7 @@ pub const AppEventBus = struct {
 
     pub const ReceiveError = Io.Cancelable || Io.QueueClosedError;
     pub const SpawnError = std.process.SpawnError || Io.ConcurrentError ||
-        std.mem.Allocator.Error || ReceiveError || error{InvalidArguments};
+        std.mem.Allocator.Error || ReceiveError || error{ InvalidArguments, XwaylandUnavailable };
 
     // Destination inboxes are internal to the application bus. There is no
     // dispatcher task: each actor consumes directly from its own inbox.
@@ -85,10 +101,20 @@ pub const AppEventBus = struct {
         };
     }
 
-    pub fn spawnClient(self: *AppEventBus, io: Io, args: Spawn) SpawnError!std.process.Child.Id {
+    pub fn spawnClient(self: *AppEventBus, io: Io, args: Spawn) SpawnError!Spawn.Started {
         if (args.argv.len == 0 or args.argv[0].len == 0) return error.InvalidArguments;
         for (args.argv) |arg| {
             if (std.mem.indexOfScalar(u8, arg, 0) != null) return error.InvalidArguments;
+        }
+        if (args.cwd) |cwd| {
+            if (!std.fs.path.isAbsolute(cwd) or std.mem.indexOfScalar(u8, cwd, 0) != null) return error.InvalidArguments;
+        }
+        for (args.env) |v| {
+            if (v.key.len == 0 or std.mem.indexOfAny(u8, v.key, "=\x00") != null or
+                std.mem.indexOfScalar(u8, v.value, 0) != null) return error.InvalidArguments;
+            for ([_][]const u8{ "DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "AT_SPI_BUS_ADDRESS" }) |reserved| {
+                if (std.mem.eql(u8, reserved, v.key)) return error.InvalidArguments;
+            }
         }
         return self.processes.call(io, .spawn_client, args);
     }
@@ -204,8 +230,8 @@ test "destinations receive and complete calls independently without a dispatcher
 
     // The mouse call finished before the process actor even received its call.
     const process_request = try bus.receiveProcess(io);
-    process_request.complete(io, 123);
-    try testing.expectEqual(@as(std.process.Child.Id, 123), try spawn.await(io));
+    process_request.complete(io, .{ .pid = 123, .launch_id = 1 });
+    try testing.expectEqual(@as(std.process.Child.Id, 123), (try spawn.await(io)).pid);
 }
 
 test "closing one destination rejects its calls without closing another" {
@@ -220,8 +246,8 @@ test "closing one destination rejects its calls without closing another" {
     });
     defer _ = spawn.cancel(io) catch {};
     const request = try bus.receiveProcess(io);
-    request.complete(io, 123);
-    try testing.expectEqual(@as(std.process.Child.Id, 123), try spawn.await(io));
+    request.complete(io, .{ .pid = 123, .launch_id = 1 });
+    try testing.expectEqual(@as(std.process.Child.Id, 123), (try spawn.await(io)).pid);
 
     bus.closeProcesses(io);
     try testing.expectError(error.Closed, bus.spawnClient(io, .{ .argv = &.{"example"} }));
@@ -237,6 +263,13 @@ test "application validation applies to callers without MCP" {
     try testing.expectError(error.InvalidArguments, bus.spawnClient(io, .{ .argv = &.{} }));
     try testing.expectError(error.InvalidArguments, bus.spawnClient(io, .{ .argv = &.{""} }));
     try testing.expectError(error.InvalidArguments, bus.spawnClient(io, .{ .argv = &.{ "example", "a\x00b" } }));
+    try testing.expectError(error.InvalidArguments, bus.spawnClient(io, .{ .argv = &.{"example"}, .cwd = "relative" }));
+    for ([_][]const u8{ "", "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "WAYLAND_SOCKET", "DBUS_SESSION_BUS_ADDRESS", "AT_SPI_BUS_ADDRESS", "key=value", "bad\x00key" }) |key| {
+        try testing.expectError(error.InvalidArguments, bus.spawnClient(io, .{
+            .argv = &.{"example"},
+            .env = &.{.{ .key = key, .value = "test" }},
+        }));
+    }
     try testing.expectError(error.InvalidCoordinates, bus.mouseMove(io, .{ .x = -0.1, .y = 0 }));
     try testing.expectError(error.InvalidCoordinates, bus.mouseMove(io, .{ .x = 0, .y = 1.1 }));
     try testing.expectError(error.InvalidCoordinates, bus.mouseMove(io, .{ .x = std.math.nan(f64), .y = 0 }));

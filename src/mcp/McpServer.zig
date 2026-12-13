@@ -20,17 +20,17 @@ pub const McpServer = struct {
             .tools = &.{
                 .{
                     .name = "session_info",
-                    .description = "Get the headless session's Wayland display and runtime directory.",
+                    .description = "Get the session's Wayland and optional Xwayland displays and runtime directory.",
                     .handle = sessionInfo,
                 },
                 .{
                     .name = "spawn_client",
-                    .description = "Launch a process with the Aquarium Wayland environment and return its PID without waiting for a window.",
-                    .input_schema =
-                    \\{"type":"object","properties":{"argv":{"type":"array","items":{"type":"string"},"minItems":1,"description":"Executable followed by its arguments. No shell is used."}},"required":["argv"],"additionalProperties":false}
-                    ,
+                    .description = "Launch argv without a shell. Optional absolute cwd, env overrides and backend (xwayland adds private DISPLAY). Returns pid and launch_id.",
+                    .input_schema = schema.spawn,
                     .handle = spawnClient,
                 },
+                .{ .name = "list_programs", .description = "List all session launches, including running, exited and failed programs. Tracks the launched process, not windows.", .handle = listPrograms },
+                .{ .name = "program_tail", .description = "Read recent stdout or stderr by launch_id, including after exit. Defaults to the last 4096 bytes of stderr.", .input_schema = schema.tail, .handle = programTail },
                 .{
                     .name = "mouse_move",
                     .description = "Move the pointer on the virtual display using absolute normalized coordinates (0 to 1, origin top-left). Acknowledges queued input, not application processing.",
@@ -65,21 +65,57 @@ pub const McpServer = struct {
     fn sessionInfo(self: *McpServer, req: mcp.Request) !mcp.Response {
         _ = try req.decode(struct {});
         try self.session.ready.wait(req.io);
+        try self.session.display_ready.wait(req.io);
         return req.toolResult(.{
             .mode = @tagName(self.session.mode),
             .wayland_display = self.session.wayland_display,
+            .xwayland_display = self.session.xwayland_display,
             .xdg_runtime_dir = self.session.xdg_runtime_dir,
         });
     }
 
     fn spawnClient(self: *McpServer, req: mcp.Request) !mcp.Response {
-        const args = try req.decode(lib.AppEventBus.Spawn);
-        const pid = self.bus.spawnClient(req.io, args) catch |err| switch (err) {
+        const Spawn = lib.AppEventBus.Spawn;
+        const args = try req.decode(struct {
+            argv: []const []const u8,
+            cwd: ?[]const u8 = null,
+            env: std.json.Value = .{ .object = .empty },
+            backend: Spawn.Backend = .wayland,
+        });
+        if (args.env != .object) return error.InvalidParams;
+        const env = try req.arena.alloc(Spawn.Variable, args.env.object.count());
+        for (env, args.env.object.keys(), args.env.object.values()) |*v, key, value| {
+            if (value != .string) return error.InvalidParams;
+            v.* = .{ .key = key, .value = value.string };
+        }
+        const started = self.bus.spawnClient(req.io, .{
+            .argv = args.argv,
+            .cwd = args.cwd,
+            .env = env,
+            .backend = args.backend,
+        }) catch |err| switch (err) {
             error.Canceled, error.OutOfMemory => return err,
             error.InvalidArguments => return error.InvalidParams,
             else => return req.toolError(try std.fmt.allocPrint(req.arena, "Client launch failed: {t}", .{err})),
         };
-        return req.toolResult(.{ .pid = pid });
+        return req.toolResult(started);
+    }
+
+    fn listPrograms(self: *McpServer, req: mcp.Request) !mcp.Response {
+        _ = try req.decode(struct {});
+        return req.toolResult(.{ .programs = try self.session.programs.list(req.io, req.arena) });
+    }
+
+    fn programTail(self: *McpServer, req: mcp.Request) !mcp.Response {
+        const args = try req.decode(struct {
+            launch_id: usize,
+            stream: lib.Programs.Stream = .stderr,
+            max_bytes: usize = 4096,
+        });
+        if (args.launch_id == 0 or args.max_bytes == 0 or args.max_bytes > lib.Programs.limit) return error.InvalidParams;
+        const output = try self.session.programs.read(req.io, req.arena, args.launch_id, args.stream, args.max_bytes) orelse
+            return req.toolError("ProgramNotFound");
+        return req.toolResult(output);
     }
 
     fn mouseMove(self: *McpServer, req: mcp.Request) !mcp.Response {

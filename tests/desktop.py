@@ -31,6 +31,44 @@ def exercise(server, directory, browser):
             return base64.b64decode(result["content"][1]["data"], validate=True)
         return result["structuredContent"]
 
+    # Keep one child alive while another fills both pipes and fails.
+    display = call("session_info")["xwayland_display"]
+    live = call("spawn_client", argv=[
+        "/bin/sh", "-c", 'echo "${DISPLAY-unset} $AQUA_TEST"; kill -STOP $$',
+    ], env={"AQUA_TEST": "first"})
+    noisy = call("spawn_client", argv=[sys.executable, "-c", """
+import os, sys
+for _ in range(64):
+    os.write(1, b'o' * 8192)
+    os.write(2, b'e' * 8192)
+print(os.getcwd(), os.environ['AQUA_TEST'], os.environ.get('DISPLAY', 'unset'))
+os.write(2, b'\\xffend')
+sys.exit(17)
+"""], cwd=str(directory), env={"AQUA_TEST": "second"},
+        backend="xwayland" if display else "wayland")
+    call("spawn_client", argv=["/nonexistent-aquarium-test"], expect_error="Client launch failed")
+    done = call("spawn_client", argv=["/bin/sh", "-c", "exit 0"])
+    deadline = time.monotonic() + 10
+    while True:
+        programs = call("list_programs")["programs"]
+        first, second, missing, last = programs
+        out = call("program_tail", launch_id=live["launch_id"], stream="stdout")
+        if out["text"] and second["status"] == "failed" and last["status"] == "exited":
+            break
+        assert time.monotonic() < deadline, programs
+        time.sleep(0.05)
+    assert first["status"] == "running" and first["pid"] == live["pid"]
+    assert out == {"text": "unset first\n", "truncated": False}
+    assert second["exit_code"] == 17 and second["launch_id"] == noisy["launch_id"]
+    assert missing["status"] == "failed" and missing["failure"] and missing["pid"] is None
+    assert last["launch_id"] == done["launch_id"] and last["exit_code"] == 0
+    out = call("program_tail", launch_id=noisy["launch_id"], stream="stdout", max_bytes=16384)
+    assert out["truncated"] and len(out["text"]) == 16384
+    assert out["text"].endswith(f"{directory} second {display or 'unset'}\n")
+    err = call("program_tail", launch_id=noisy["launch_id"], max_bytes=5)
+    assert err == {"text": "e?end", "truncated": True}
+    call("program_tail", launch_id=999, expect_error="ProgramNotFound")
+
     # Larger than a typical pipe: the actor must keep dispatching while reading.
     text = "Aquarium 🌊\n" * 10000
     call("clipboard_write", text=text)

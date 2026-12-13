@@ -9,7 +9,9 @@ pub const RunSupervisedError = std.process.SpawnError || std.process.Child.WaitE
 pub const RunSupervisedOptions = struct {
     argv: []const []const u8,
     environ_map: ?*const std.process.Environ.Map = null,
-    stdout: enum { inherit, ignore } = .inherit,
+    cwd: std.process.Child.Cwd = .inherit,
+    stdout: std.process.SpawnOptions.StdIo = .inherit,
+    stderr: std.process.SpawnOptions.StdIo = .inherit,
 };
 
 /// Run in a Zio task. Cancellation kills the group and reaps its leader
@@ -25,12 +27,17 @@ pub fn spawnGroup(io: std.Io, options: RunSupervisedOptions) std.process.SpawnEr
         .argv = options.argv,
         .environ_map = options.environ_map,
         .stdin = .ignore,
-        .stdout = switch (options.stdout) {
-            .inherit => .inherit,
-            .ignore => .ignore,
-        },
+        .cwd = options.cwd,
+        .stdout = options.stdout,
+        .stderr = options.stderr,
         .pgid = 0,
     });
+}
+
+pub fn waitReadable(fd: i32) !void {
+    var poll = zio.ev.PipePoll.init(fd, .read);
+    try zio.CompletionQueue.submitAndWait(&poll.c, .none);
+    try poll.getResult();
 }
 
 /// On exit or cancellation, terminate the process group and reap its leader.
@@ -65,9 +72,7 @@ fn observeExit(pid: std.posix.pid_t) !void {
     }
     const fd: std.posix.fd_t = @intCast(rc);
     defer _ = linux.close(fd);
-    var poll = zio.ev.PipePoll.init(fd, .read);
-    try zio.CompletionQueue.submitAndWait(&poll.c, .none);
-    try poll.getResult();
+    try waitReadable(fd);
 }
 
 test "canceling waitGroup terminates and reaps a live child" {

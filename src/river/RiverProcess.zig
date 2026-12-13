@@ -32,7 +32,8 @@ pub const RiverProcess = struct {
         try env.put("WLR_LIBINPUT_NO_DEVICES", "1");
 
         return stdx.process.runSupervised(io, .{
-            .argv = &.{options.river_path},
+            // Only River's startup environment knows its allocated X display.
+            .argv = &.{ options.river_path, "-c", "printf '%s\\n' \"${DISPLAY-}\" > \"$XDG_RUNTIME_DIR/x-display\"" },
             .stdout = .ignore,
             .environ_map = &env,
         });

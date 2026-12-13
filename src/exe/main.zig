@@ -119,6 +119,7 @@ fn run(
         .wayland_display = lib.XdgRuntimeDir.display,
         .xdg_runtime_dir = program_options.xdg_runtime_dir.path,
     };
+    defer session.programs.deinit(gpa);
     var server: McpServer = .{ .session = &session, .bus = &bus };
 
     const address = try std.fmt.allocPrintSentinel(gpa, "unix:path={s}/atspi", .{session.xdg_runtime_dir}, 0);
