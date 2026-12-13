@@ -4,7 +4,7 @@
 
 Aquarium is a headless Wayland compositor built around [River](https://codeberg.org/river/river). The goal is to give an LLM its own desktop where it can use ordinary Linux applications without taking over yours.
 
-The [MCP interface proposal](docs/mcp.md) describes how agents will inspect the screen, use applications and check their work.
+The [MCP interface](docs/mcp.md) describes how agents inspect the screen, use applications and check their work.
 
 For example, you could ask a model to open a spreadsheet, make a chart and paste it into a document, all through the same menus and dialogs you'd use yourself.
 
@@ -17,6 +17,8 @@ tools cover the whole observe/act/verify loop:
 - **Windows:** `list_windows`, `focus_window`, `close_window`, `wait_for`
 - **Pointer and keyboard:** `mouse_move`, `mouse_click`, `mouse_scroll`,
   `mouse_drag`, `press_key`, `type_text`
+- **Clipboard:** `clipboard_read`, `clipboard_write`, `paste_text`
+- **Accessibility:** `accessibility_tree`, `accessibility_action`
 - **Screen reading:** `screenshot` (PNG), `read_text`, `find_text`,
   `describe_desktop`
 
@@ -28,9 +30,13 @@ and an example workflow.
 
 ## Try it
 
-You'll need Linux, Zig 0.17.1, the Wayland client development files,
-libxkbcommon, ncnn, `grim` and a version of River that supports
-`river-window-management-v1`.
+You'll need Linux, Zig 0.17.1, pkg-config, development files for Wayland,
+libxkbcommon, libsystemd and ncnn, and River with `river-window-management-v1`.
+Aquarium captures pixels directly over Wayland.
+
+For accessibility, install `dbus-daemon` and `at-spi2-core`. If your distro
+puts `at-spi2-registryd` outside the usual locations, set
+`AQUARIUM_AT_SPI_REGISTRY` to its absolute path.
 
 ```sh
 zig build

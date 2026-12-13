@@ -8,6 +8,7 @@ const lib = @import("lib");
 const desktop = lib.desktop;
 const Windows = @import("Windows.zig");
 const Keyboard = @import("Keyboard.zig");
+const Clipboard = @import("Clipboard.zig");
 
 pub const WaylandClient = struct {
     gpa: std.mem.Allocator,
@@ -20,6 +21,7 @@ pub const WaylandClient = struct {
     seat: ?*wl.Seat = null,
     output: ?*wl.Output = null,
     keyboard: ?Keyboard = null,
+    clipboard: Clipboard,
     windows: Windows,
     managed: bool = false,
     failure: ?Error = null,
@@ -35,12 +37,14 @@ pub const WaylandClient = struct {
             .gpa = gpa,
             .display = display,
             .registry = registry,
+            .clipboard = .{ .io = io, .gpa = gpa },
             .windows = .{ .io = io, .gpa = gpa, .bus = bus },
         };
         registry.setListener(*WaylandClient, onRegistry, self);
     }
 
     pub fn deinit(self: *WaylandClient) void {
+        self.clipboard.deinit();
         if (self.pointer) |pointer| pointer.destroy();
         if (self.keyboard) |keyboard| keyboard.deinit();
         self.windows.deinit();
@@ -59,6 +63,7 @@ pub const WaylandClient = struct {
 
     pub fn setupInput(self: *WaylandClient, io: std.Io) (std.Io.Cancelable || std.mem.Allocator.Error)!void {
         const seat = self.seat orelse return;
+        try self.clipboard.setup(seat);
         if (self.keyboard_manager) |manager| {
             self.keyboard = Keyboard.init(io, manager, seat) catch |err| switch (err) {
                 error.InputUnavailable => blk: {
@@ -137,6 +142,11 @@ pub const WaylandClient = struct {
                 const keyboard = self.keyboard orelse return error.InputUnavailable;
                 try keyboard.typeText(self.gpa, time, text);
             },
+            .clipboard => |clip| {
+                if (clip.paste and self.keyboard == null) return error.InputUnavailable;
+                try self.clipboard.write(clip.text);
+                if (clip.paste) try self.keyboard.?.press(time, "v", &.{.ctrl});
+            },
         }
     }
 
@@ -175,6 +185,7 @@ pub const WaylandClient = struct {
         const global = event.global;
         inline for (.{
             .{ Manager, &self.manager },
+            .{ client.ext.DataControlManagerV1, &self.clipboard.manager },
             .{ client.zwlr.VirtualPointerManagerV1, &self.pointer_manager },
             .{ client.zwp.VirtualKeyboardManagerV1, &self.keyboard_manager },
             .{ wl.Seat, &self.seat },

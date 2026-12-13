@@ -72,6 +72,7 @@ pub const RiverConnection = struct {
                     switch (try result) {
                         .mouse_move => |request| request.complete(io, client.mouseMove(io, request.payload)),
                         .windows => |request| request.complete(io, client.windows.snapshot()),
+                        .clipboard_read => |request| client.clipboard.read(client.display, request),
                         .output_size => |request| request.complete(io, client.windows.size),
                         .window_action => |request| client.windows.enqueue(client.manager.?, request),
                         .input => |request| request.complete(io, client.input(io, request.payload)),

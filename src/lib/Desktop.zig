@@ -60,6 +60,7 @@ pub const InputError = error{
     FocusChanged,
     UnsupportedText,
     UnsupportedKey,
+    ClipboardUnavailable,
 };
 pub const Button = enum { left, middle, right };
 pub const Modifier = enum { ctrl, alt, shift, super };
@@ -71,6 +72,7 @@ pub const Input = struct {
         drag: struct { from: Point, to: Point, button: Button },
         key: struct { key: []const u8, modifiers: []const Modifier },
         text: []const u8,
+        clipboard: struct { text: []const u8, paste: bool },
     },
 
     pub fn clone(self: Input, alloc: std.mem.Allocator) std.mem.Allocator.Error!Input {
@@ -82,6 +84,7 @@ pub const Input = struct {
                 key.modifiers = try alloc.dupe(Modifier, key.modifiers);
             },
             .text => |text| copy.gesture = .{ .text = try alloc.dupe(u8, text) },
+            .clipboard => |*clip| clip.text = try alloc.dupe(u8, clip.text),
             else => {},
         }
         return copy;
@@ -96,6 +99,8 @@ pub const Input = struct {
             .drag => |drag| drag.from.valid() and drag.to.valid(),
             .key => |key| validKey(key.key, key.modifiers),
             .text => |text| text.len > 0 and text.len <= 16384 and std.unicode.utf8ValidateSlice(text),
+            .clipboard => |clip| (!clip.paste or clip.text.len != 0) and clip.text.len <= clipboard_limit and
+                std.unicode.utf8ValidateSlice(clip.text) and std.mem.indexOfScalar(u8, clip.text, 0) == null,
         };
     }
 
@@ -107,6 +112,38 @@ pub const Input = struct {
             seen.insert(modifier);
         }
         return true;
+    }
+};
+
+pub const clipboard_limit = 1024 * 1024;
+
+pub const Accessible = struct {
+    id: []const u8,
+    parent: ?[]const u8,
+    role: []const u8,
+    name: []const u8,
+    text: ?[]const u8 = null,
+    value: ?f64 = null,
+    actions: []const []const u8 = &.{},
+    states: []const []const u8 = &.{},
+};
+pub const Tree = struct { nodes: []const Accessible, truncated: bool };
+pub const Access = union(enum) {
+    tree: struct { root: ?[]const u8 = null, max_nodes: u16 = 256 },
+    action: struct { id: []const u8, action: []const u8 },
+
+    pub fn clone(self: Access, alloc: std.mem.Allocator) !Access {
+        var copy = self;
+        switch (copy) {
+            .tree => |*tree| if (tree.root) |id| {
+                tree.root = try alloc.dupe(u8, id);
+            },
+            .action => |*a| {
+                a.id = try alloc.dupe(u8, a.id);
+                a.action = try alloc.dupe(u8, a.action);
+            },
+        }
+        return copy;
     }
 };
 

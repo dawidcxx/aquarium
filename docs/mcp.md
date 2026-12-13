@@ -81,6 +81,52 @@ Window IDs are opaque strings, unique within a session and never reused.
 windows, or delegate to another process. Use window IDs, not PIDs, for focus
 and close. A missing target fails the action with `WindowNotFound`.
 
+## Clipboard
+
+| Tool | Behavior |
+| --- | --- |
+| `clipboard_read()` | Returns `{text}` from the session's regular clipboard. No selection yields `ClipboardEmpty`; a selection without UTF-8 text yields `ClipboardNotText`. |
+| `clipboard_write(text)` | Offers UTF-8 text to clients, replacing the clipboard. An empty string is allowed. Returns `{queued:true}`. |
+| `paste_text(text, if_focused?)` | Checks focus before changing the clipboard, offers nonempty text, then sends Ctrl+V as one actor command. Returns `{queued:true}`. |
+
+Use `paste_text` for Unicode or multiline text. It leaves the new text on the
+clipboard. Wait for the application to consume it before replacing it again.
+For terminals that use Ctrl+Shift+V, use `clipboard_write` followed by
+`press_key`. Text transfers are limited to 1 MiB; the entire incoming JSON
+line must also fit in 1 MiB. A transfer that stalls fails after five seconds.
+The primary (middle-click) selection is separate.
+
+## Accessibility
+
+`accessibility_tree(root?, max_nodes?)` returns `{nodes,truncated}` from the
+session's private AT-SPI registry. Each node has a session-local `id`, a
+`parent` ID (null at the requested root), `role`, `name`, `states`, `actions`,
+and nullable `text` and numeric `value`. `text` is a preview of up to 512
+characters; password text is skipped. `states` is a subset including
+`enabled`, `showing`, `focused`, `checked` and `selected`.
+
+The tree includes background windows and hidden controls. It is traversed
+breadth-first, up to `max_nodes` (default 256, range 1–1024). If `truncated`
+is true, request a smaller subtree with `root` set to a returned ID. IDs
+are independent of River window IDs and can expire as the UI changes.
+
+`accessibility_action(id, action)` invokes the exact case-sensitive action
+advertised for that node. It returns `{performed:true}` when the application
+accepts it. Verify the effect by observing the tree or screen again.
+
+```text
+accessibility_tree   {"max_nodes":512}
+accessibility_action {"id":":1.8/org/a11y/atspi/accessible/224","action":"press"}
+```
+
+Aquarium runs `dbus-daemon` and `at-spi2-registryd` for the session. When
+available, spawned clients use this private bus for both D-Bus session and
+AT-SPI traffic, without host service activation. Missing services yield
+`AccessibilityUnavailable`. A working registry with no participating apps
+returns an empty tree. Chromium-based browsers may need
+`--force-renderer-accessibility` for page content. Use OCR for applications
+that don't expose a tree.
+
 ## Seeing the desktop
 
 Each call samples the **visible output** once, including menus, dialogs and
@@ -207,19 +253,27 @@ OCR detection means a dialog closed.
 
 - MCP decodes arguments and formats replies. Application validation and typed
   calls live in `lib.AppEventBus`. Each destination consumes its own inbox.
-- River owns windows, input and frame capture. Focus and close are applied
+- River owns windows, input and clipboard selection. Focus and close are applied
   during `manage_start` via `manage_dirty`; the actor keeps dispatching while
   they wait. `focus_window` and `close_window` acknowledge the request, while
   `wait_for` observes the actual result.
 - Replies are owned snapshots. The request arena is released after
   serialization or abandonment, including late completions after cancellation.
-- Captures run `grim` with a capture-only Wayland connection, so the
-  window-management actor never blocks on encoding. OCR and UI inference run
-  on a blocking thread with one request in flight; the loaded ncnn nets are
-  reused for the session.
+- The vision actor uses `wlr-screencopy` and shared memory on a separate
+  Wayland connection. Only `screenshot` encodes a PNG. OCR and UI inference
+  consume RGB directly on a blocking thread with one request in flight;
+  the loaded ncnn nets are reused for the session.
 - Window waits sleep on a revision counter that River bumps on state changes.
   Text waits sample at 250 ms intervals and stop on cancellation. Timeouts are
   tool errors, not protocol errors.
 - `describe_desktop` was the demo's public vision tool. `read_text`,
   `find_text` and text waits expose its OCR stage separately; the screenshot
   tool works without any model.
+
+## Testing the desktop
+
+After `zig build`, run `python3 tests/desktop.py /path/to/river /path/to/chromium`
+from the repository root with the accessibility dependencies installed. The
+test uses a temporary browser profile and a local HTML page. It checks a
+large clipboard transfer, focus protection, Unicode paste, a named AT-SPI
+action and the pixels of a cropped screenshot.

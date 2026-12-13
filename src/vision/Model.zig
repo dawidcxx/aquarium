@@ -24,24 +24,10 @@ const yolo_conf = 0.12;
 const yolo_iou = 0.40;
 const ocr_threshold = 0.30;
 
-extern fn stbi_load_from_memory(
-    buffer: [*]const u8,
-    len: c_int,
-    x: *c_int,
-    y: *c_int,
-    channels_in_file: *c_int,
-    desired_channels: c_int,
-) ?[*]u8;
-extern fn stbi_image_free(retval_from_stbi_load: ?*anyopaque) void;
-
 const Image = struct {
     width: usize,
     height: usize,
-    pixels: []u8,
-
-    fn deinit(self: *const Image, gpa: std.mem.Allocator) void {
-        gpa.free(self.pixels);
-    }
+    pixels: []const u8,
 };
 
 const Box = struct {
@@ -134,7 +120,7 @@ pub const Model = struct {
         self.* = .{};
     }
 
-    pub fn run(self: *Model, png: []const u8, size: desktop.Size, crop: desktop.Rect, describe: bool) @import("lib").AppEventBus.ObservationResult {
+    pub fn run(self: *Model, rgb: []const u8, size: desktop.Size, crop: desktop.Rect, describe: bool) @import("lib").AppEventBus.ObservationResult {
         const scratch = std.heap.smp_allocator;
         // ncnn's bilinear resize samples two neighboring rows and columns.
         // A one-pixel strip cannot contain a recognizable line or control.
@@ -149,12 +135,7 @@ pub const Model = struct {
         if (describe and self.ui_net == null)
             self.ui_net = loadModel(ui_param, ui_bin) catch return error.VisionUnavailable;
 
-        const image = decodePng(scratch, png) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            else => return error.ScreenshotFailed,
-        };
-        defer image.deinit(scratch);
-        if (image.width != crop.width or image.height != crop.height) return error.ScreenshotFailed;
+        const image: Image = .{ .width = crop.width, .height = crop.height, .pixels = rgb };
 
         const detections = if (describe) detectUi(self, scratch, &image) catch |err| return inferenceError(err) else &.{};
         defer if (describe) scratch.free(detections);
@@ -173,26 +154,6 @@ pub const Model = struct {
 
 fn inferenceError(err: anyerror) error{ OutOfMemory, InferenceFailed } {
     return if (err == error.OutOfMemory) error.OutOfMemory else error.InferenceFailed;
-}
-
-fn decodePng(gpa: std.mem.Allocator, bytes: []const u8) !Image {
-    var width: c_int = 0;
-    var height: c_int = 0;
-    var channels: c_int = 0;
-    const ptr = stbi_load_from_memory(
-        bytes.ptr,
-        @intCast(bytes.len),
-        &width,
-        &height,
-        &channels,
-        3,
-    ) orelse return error.DecodeFailed;
-    defer stbi_image_free(@ptrCast(ptr));
-
-    const w: usize = @intCast(width);
-    const h: usize = @intCast(height);
-    const pixels = try gpa.dupe(u8, ptr[0 .. w * h * 3]);
-    return .{ .width = w, .height = h, .pixels = pixels };
 }
 
 fn loadModel(param: [:0]const u8, bin: []const u8) !c.ncnn_net_t {

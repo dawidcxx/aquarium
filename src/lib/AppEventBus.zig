@@ -39,12 +39,19 @@ pub const AppEventBus = struct {
         InferenceFailed,
     }!desktop.Owned(desktop.Frame);
     pub const ObservationRequest = stdx.Request(desktop.Observation, ObservationResult);
+    pub const ClipboardResult = error{ Canceled, Closed, OutOfMemory, ClipboardUnavailable, ClipboardEmpty, ClipboardNotText, ClipboardTooLarge, ClipboardTransferFailed }!desktop.Owned([]const u8);
+    pub const ClipboardRequest = stdx.Request(Empty, ClipboardResult);
+    pub const AccessError = error{ Canceled, Closed, OutOfMemory, InvalidArguments, AccessibilityUnavailable, NodeNotFound, ActionUnavailable, ActionFailed, AccessibilityTimeout };
+    pub const AccessResult = AccessError!desktop.Owned(desktop.Tree);
+    pub const AccessRequest = stdx.Request(desktop.Access, AccessResult);
+    const AccessCommand = union(enum) { access: *AccessRequest };
 
     pub const WaylandCommand = union(enum) {
         mouse_move: *stdx.Request(MouseMove, MouseMove.Result),
         windows: *stdx.Request(Empty, WindowResult),
         output_size: *stdx.Request(Empty, ?desktop.Size),
         window_action: *ActionRequest,
+        clipboard_read: *ClipboardRequest,
         input: *stdx.Request(desktop.Input, desktop.InputError!void),
 
         pub fn cancel(self: WaylandCommand, io: Io) void {
@@ -66,6 +73,7 @@ pub const AppEventBus = struct {
     processes: stdx.EventBus(ProcessCommand),
     wayland: stdx.EventBus(WaylandCommand),
     vision: stdx.EventBus(VisionCommand),
+    accessibility: stdx.EventBus(AccessCommand),
     window_revision: std.atomic.Value(u32) = .init(0),
 
     pub fn init(gpa: std.mem.Allocator) AppEventBus {
@@ -73,6 +81,7 @@ pub const AppEventBus = struct {
             .processes = .{ .gpa = gpa },
             .wayland = .{ .gpa = gpa },
             .vision = .{ .gpa = gpa },
+            .accessibility = .{ .gpa = gpa },
         };
     }
 
@@ -109,6 +118,10 @@ pub const AppEventBus = struct {
 
     pub fn listWindows(self: *AppEventBus, io: Io) WindowResult {
         return self.wayland.call(io, .windows, .{});
+    }
+
+    pub fn clipboardRead(self: *AppEventBus, io: Io) ClipboardResult {
+        return self.wayland.call(io, .clipboard_read, .{});
     }
 
     pub fn outputSize(self: *AppEventBus, io: Io) (std.mem.Allocator.Error || ReceiveError)!?desktop.Size {
@@ -150,6 +163,22 @@ pub const AppEventBus = struct {
 
     pub fn closeVision(self: *AppEventBus, io: Io) void {
         self.vision.close(io);
+    }
+
+    pub fn access(self: *AppEventBus, io: Io, command: desktop.Access) AccessResult {
+        switch (command) {
+            .tree => |t| if (t.max_nodes == 0 or t.max_nodes > 1024 or (t.root != null and t.root.?.len == 0)) return error.InvalidArguments,
+            .action => |a| if (a.id.len == 0 or a.action.len == 0) return error.InvalidArguments,
+        }
+        return self.accessibility.call(io, .access, command);
+    }
+
+    pub fn receiveAccess(self: *AppEventBus, io: Io) ReceiveError!*AccessRequest {
+        return (try self.accessibility.receive(io)).access;
+    }
+
+    pub fn closeAccess(self: *AppEventBus, io: Io) void {
+        self.accessibility.close(io);
     }
 };
 

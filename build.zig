@@ -17,6 +17,11 @@ pub fn build(b: *std.Build) void {
     scanner.addCustomProtocol(b.path("protocol/river-window-management-v1.xml"));
     scanner.addCustomProtocol(b.path("protocol/wlr-virtual-pointer-unstable-v1.xml"));
     scanner.addCustomProtocol(b.path("protocol/virtual-keyboard-unstable-v1.xml"));
+    scanner.addCustomProtocol(b.path("protocol/ext-data-control-v1.xml"));
+    scanner.addCustomProtocol(b.path("protocol/wlr-screencopy-unstable-v1.xml"));
+    scanner.generate("ext_data_control_manager_v1", 1);
+    scanner.generate("zwlr_screencopy_manager_v1", 3);
+    scanner.generate("wl_shm", 1);
     scanner.generate("river_window_manager_v1", 7);
     scanner.generate("zwlr_virtual_pointer_manager_v1", 2);
     scanner.generate("zwp_virtual_keyboard_manager_v1", 1);
@@ -59,6 +64,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "stdx", .module = stdx },
             .{ .name = "wayland", .module = wayland },
             .{ .name = "xkbcommon", .module = xkb.createModule() },
+            .{ .name = "zio", .module = zio },
         },
     });
     river.linkSystemLibrary("xkbcommon", .{});
@@ -78,10 +84,31 @@ pub fn build(b: *std.Build) void {
             .{ .name = "lib", .module = lib },
             .{ .name = "zio", .module = zio },
             .{ .name = "ncnn_c", .module = ncnn.createModule() },
+            .{ .name = "wayland", .module = wayland },
+            .{ .name = "stdx", .module = stdx },
         },
     });
     vision.linkSystemLibrary("ncnn", .{});
-    vision.addCSourceFile(.{ .file = b.path("src/vision/stb_image_impl.c"), .flags = &.{"-std=c99"} });
+
+    const sd_bus = b.addTranslateC(.{
+        .root_source_file = b.path("src/accessibility/sd_bus.h"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    sd_bus.linkSystemLibrary("libsystemd", .{ .use_pkg_config = .force });
+    const accessibility = b.addModule("accessibility", .{
+        .root_source_file = b.path("src/accessibility/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "lib", .module = lib },
+            .{ .name = "stdx", .module = stdx },
+            .{ .name = "zio", .module = zio },
+            .{ .name = "sd_bus", .module = sd_bus.createModule() },
+        },
+    });
+    accessibility.linkSystemLibrary("libsystemd", .{ .use_pkg_config = .force });
 
     const mcp = b.addModule("mcp", .{
         .root_source_file = b.path("src/mcp/McpServer.zig"),
@@ -115,6 +142,7 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "mcp", .module = mcp },
                 .{ .name = "process_supervisor", .module = process_supervisor },
                 .{ .name = "vision", .module = vision },
+                .{ .name = "accessibility", .module = accessibility },
                 .{ .name = "zio", .module = zio },
             },
         }),

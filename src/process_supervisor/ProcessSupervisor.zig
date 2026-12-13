@@ -20,6 +20,7 @@ pub fn run(
     // Readiness applies to every producer, not only MCP. Before this point,
     // callers remain at the unbuffered handoff and can cancel their launch.
     try session.ready.wait(io);
+    try session.accessibility_ready.wait(io);
 
     var env = try parent_env.clone(gpa);
     defer env.deinit();
@@ -27,6 +28,15 @@ pub fn run(
     try env.put("WAYLAND_DISPLAY", session.wayland_display);
     _ = env.swapRemove("WAYLAND_SOCKET");
     _ = env.swapRemove("DISPLAY");
+    _ = env.swapRemove("AT_SPI_BUS_ADDRESS");
+    if (session.accessibility_address) |address| {
+        try env.put("AT_SPI_BUS_ADDRESS", address);
+        try env.put("DBUS_SESSION_BUS_ADDRESS", address);
+        try env.put("GTK_A11Y", "atspi");
+        try env.put("ACCESSIBILITY_ENABLED", "1");
+        try env.put("QT_LINUX_ACCESSIBILITY_ALWAYS_ON", "1");
+        _ = env.swapRemove("NO_AT_BRIDGE");
+    }
 
     var children: Io.Group = .init;
     defer children.cancel(io);

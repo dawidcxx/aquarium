@@ -26,6 +26,10 @@ pub const key = object ++ "\"key\":{\"type\":\"string\",\"minLength\":1,\"maxLen
 pub const text = object ++ "\"text\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":16384}" ++ focus ++ required ++ "[\"text\"]}";
 pub const region = object ++ region_field ++ end;
 pub const find = object ++ text_field ++ search_fields ++ required ++ "[\"text\"]}";
+pub const clipboard = object ++ "\"text\":{\"type\":\"string\"}" ++ required ++ "[\"text\"]}";
+pub const paste = object ++ text_field ++ focus ++ required ++ "[\"text\"]}";
+pub const tree = object ++ "\"root\":" ++ nonempty ++ ",\"max_nodes\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":1024,\"default\":256}" ++ end;
+pub const action = object ++ "\"id\":" ++ nonempty ++ ",\"action\":" ++ nonempty ++ required ++ "[\"id\",\"action\"]}";
 pub const wait = object ++ text_field ++ search_fields ++
     ",\"timeout_ms\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":30000,\"default\":5000}" ++
     ",\"window\":" ++ object ++ "\"id\":" ++ nonempty ++ ",\"app_id\":" ++ nonempty ++ ",\"title_contains\":" ++ nonempty ++ "},\"minProperties\":1}" ++

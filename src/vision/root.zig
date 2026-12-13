@@ -4,26 +4,13 @@ const lib = @import("lib");
 const desktop = lib.desktop;
 const Bus = lib.AppEventBus;
 const Model = @import("Model.zig").Model;
+const Capture = @import("Capture.zig");
 const Io = std.Io;
-const log = std.log.scoped(.vision);
 
 pub const RunError = std.mem.Allocator.Error || Io.Cancelable;
 
-pub fn run(
-    bus: *Bus,
-    io: Io,
-    gpa: std.mem.Allocator,
-    parent_env: *const std.process.Environ.Map,
-    session: *const lib.Session,
-) RunError!void {
+pub fn run(bus: *Bus, io: Io, gpa: std.mem.Allocator, path: []const u8) RunError!void {
     defer bus.closeVision(io);
-    var env = try parent_env.clone(gpa);
-    defer env.deinit();
-    try env.put("XDG_RUNTIME_DIR", session.xdg_runtime_dir);
-    try env.put("WAYLAND_DISPLAY", session.wayland_display);
-    _ = env.swapRemove("WAYLAND_SOCKET");
-    _ = env.swapRemove("DISPLAY");
-
     var model: Model = .{};
     defer model.deinit(std.heap.smp_allocator);
     while (true) {
@@ -31,67 +18,69 @@ pub fn run(
             error.Closed => return,
             error.Canceled => return error.Canceled,
         };
-        request.complete(io, observe(bus, io, gpa, &env, &model, request.payload));
+        request.complete(io, observe(bus, io, gpa, path, &model, request.payload));
     }
 }
 
-fn observe(
-    bus: *Bus,
-    io: Io,
-    gpa: std.mem.Allocator,
-    env: *const std.process.Environ.Map,
-    model: *Model,
-    observation: desktop.Observation,
-) Bus.ObservationResult {
+fn observe(bus: *Bus, io: Io, gpa: std.mem.Allocator, path: []const u8, model: *Model, observation: desktop.Observation) Bus.ObservationResult {
     const size = (try bus.outputSize(io)) orelse return error.CaptureUnavailable;
     const crop = observation.region orelse desktop.Rect{ .x = 0, .y = 0, .width = size.width, .height = size.height };
     if (!crop.fits(size.width, size.height)) return error.InvalidArguments;
-
-    // grim uses its own capture-only Wayland connection. It encodes the PNG
-    // outside the executor, and never needs the window-management connection.
-    var geometry_buf: [64]u8 = undefined;
-    const geometry = std.fmt.bufPrint(&geometry_buf, "{d},{d} {d}x{d}", .{
-        crop.x, crop.y, crop.width, crop.height,
-    }) catch unreachable;
-    const result = std.process.run(gpa, io, .{
-        .argv = &.{ "grim", "-s", "1", "-g", geometry, "-" },
-        .environ_map = env,
-        .stdout_limit = .limited(32 * 1024 * 1024),
-        .stderr_limit = .limited(16 * 1024),
-        .timeout = .{ .deadline = .{ .clock = .awake, .raw = Io.Clock.awake.now(io).addDuration(.fromSeconds(5)) } },
-    }) catch |err| switch (err) {
-        error.Canceled => return error.Canceled,
-        error.OutOfMemory => return error.OutOfMemory,
-        error.FileNotFound => return error.CaptureUnavailable,
-        else => return error.ScreenshotFailed,
+    const rgb = try gpa.alloc(u8, @as(usize, crop.width) * crop.height * 3);
+    defer gpa.free(rgb);
+    Capture.grab(io, path, crop, rgb) catch |err| switch (err) {
+        error.Canceled, error.OutOfMemory, error.CaptureUnavailable => |e| return e,
+        else => {
+            std.log.warn("screencopy failed: {t}", .{err});
+            return error.ScreenshotFailed;
+        },
     };
-    defer gpa.free(result.stderr);
-    defer gpa.free(result.stdout);
-    if (!result.term.success()) {
-        log.warn("grim failed: {s}", .{result.stderr});
-        return error.ScreenshotFailed;
-    }
-    if (!isPngOfSize(result.stdout, crop)) return error.ScreenshotFailed;
+    var worker = zio.spawnBlocking(process, .{ model, rgb, size, crop, observation.kind }) catch |err| {
+        if (err == error.OutOfMemory) return error.OutOfMemory;
+        return if (observation.kind == .screenshot) error.ScreenshotFailed else error.InferenceFailed;
+    };
+    return worker.join();
+}
 
-    if (observation.kind != .screenshot) {
-        // Only one worker at a time may access the loaded ncnn nets. Joining
-        // also keeps the PNG and model alive through supervisor cancellation.
-        var worker = zio.spawnBlocking(Model.run, .{ model, result.stdout, size, crop, observation.kind == .describe }) catch |err| {
-            if (err == error.OutOfMemory) return error.OutOfMemory;
-            return error.InferenceFailed;
-        };
-        return worker.join();
-    }
-
-    var arena = std.heap.ArenaAllocator.init(gpa);
+fn process(model: *Model, rgb: []const u8, size: desktop.Size, crop: desktop.Rect, kind: @FieldType(desktop.Observation, "kind")) Bus.ObservationResult {
+    if (kind != .screenshot) return model.run(rgb, size, crop, kind == .describe);
+    var arena = std.heap.ArenaAllocator.init(std.heap.smp_allocator);
     errdefer arena.deinit();
-    const png = try arena.allocator().dupe(u8, result.stdout);
+    const png = encode(arena.allocator(), crop, rgb) catch return error.OutOfMemory;
     return .{ .arena = arena, .value = .{ .width = size.width, .height = size.height, .region = crop, .png = png } };
 }
 
-fn isPngOfSize(bytes: []const u8, crop: desktop.Rect) bool {
-    return bytes.len >= 24 and std.mem.eql(u8, bytes[0..8], "\x89PNG\r\n\x1a\n") and
-        std.mem.eql(u8, bytes[12..16], "IHDR") and
-        std.mem.readInt(u32, bytes[16..20], .big) == crop.width and
-        std.mem.readInt(u32, bytes[20..24], .big) == crop.height;
+fn encode(alloc: std.mem.Allocator, crop: desktop.Rect, rgb: []const u8) ![]const u8 {
+    var png = Io.Writer.Allocating.init(alloc);
+    const out = &png.writer;
+    try out.writeAll("\x89PNG\r\n\x1a\n");
+    var header: [13]u8 = undefined;
+    std.mem.writeInt(u32, header[0..4], crop.width, .big);
+    std.mem.writeInt(u32, header[4..8], crop.height, .big);
+    header[8..].* = .{ 8, 2, 0, 0, 0 };
+    try chunk(out, "IHDR", &header);
+    var compressed = try Io.Writer.Allocating.initCapacity(std.heap.smp_allocator, 4096);
+    defer compressed.deinit();
+    const flate = std.compress.flate;
+    var window: [flate.max_window_len]u8 = undefined;
+    var compressor = try flate.Compress.init(&compressed.writer, &window, .zlib, .level_1);
+    const stride = crop.width * 3;
+    for (0..crop.height) |y| {
+        try compressor.writer.writeByte(0);
+        try compressor.writer.writeAll(rgb[y * stride ..][0..stride]);
+    }
+    try compressor.finish();
+    try chunk(out, "IDAT", compressed.written());
+    try chunk(out, "IEND", "");
+    return png.written();
+}
+
+fn chunk(out: *Io.Writer, tag: *const [4]u8, data: []const u8) !void {
+    try out.writeInt(u32, @intCast(data.len), .big);
+    try out.writeAll(tag);
+    try out.writeAll(data);
+    var crc = std.hash.Crc32.init();
+    crc.update(tag);
+    crc.update(data);
+    try out.writeInt(u32, crc.final(), .big);
 }

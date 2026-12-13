@@ -47,6 +47,11 @@ pub const McpServer = struct {
                 .{ .name = "mouse_drag", .description = "Drag between two normalized points.", .input_schema = schema.drag, .handle = mouseDrag },
                 .{ .name = "press_key", .description = "Press one XKB keysym, e.g. Return, optionally with ctrl, alt, shift or super.", .input_schema = schema.key, .handle = pressKey },
                 .{ .name = "type_text", .description = "Type literal text into the focused client. Unsupported text is rejected before typing.", .input_schema = schema.text, .handle = typeText },
+                .{ .name = "clipboard_read", .description = "Read UTF-8 text from the session clipboard.", .handle = clipboardRead },
+                .{ .name = "clipboard_write", .description = "Replace the session clipboard with UTF-8 text.", .input_schema = schema.clipboard, .handle = clipboardWrite },
+                .{ .name = "paste_text", .description = "Replace the clipboard and send Ctrl+V. Leaves the text on the clipboard.", .input_schema = schema.paste, .handle = pasteText },
+                .{ .name = "accessibility_tree", .description = "Inspect AT-SPI roles, names, states, text, values and actions. Optionally start at a returned node ID.", .input_schema = schema.tree, .handle = accessibilityTree },
+                .{ .name = "accessibility_action", .description = "Invoke one named AT-SPI action listed for a node, without moving the pointer.", .input_schema = schema.action, .handle = accessibilityAction },
                 .{ .name = "screenshot", .description = "Capture the visible desktop as a PNG MCP image, optionally cropped.", .input_schema = schema.region, .handle = screenshot },
                 .{ .name = "describe_desktop", .description = "Describe visible controls and OCR labels with pixel bounds and normalized centers.", .input_schema = schema.region, .handle = describeDesktop },
                 .{ .name = "read_text", .description = "Read visible text with OCR and return localized text regions in reading order.", .input_schema = schema.region, .handle = readText },
@@ -150,6 +155,37 @@ pub const McpServer = struct {
     fn typeText(self: *McpServer, req: mcp.Request) !mcp.Response {
         const args = try req.decode(struct { text: []const u8, if_focused: ?[]const u8 = null });
         return self.queueInput(req, .{ .if_focused = args.if_focused, .gesture = .{ .text = args.text } });
+    }
+
+    fn accessibilityTree(self: *McpServer, req: mcp.Request) !mcp.Response {
+        const args = try req.decode(@FieldType(desktop.Access, "tree"));
+        const reply = self.bus.access(req.io, .{ .tree = args }) catch |err| return toolFailure(req, err);
+        defer reply.deinit();
+        return req.toolResult(reply.value);
+    }
+
+    fn accessibilityAction(self: *McpServer, req: mcp.Request) !mcp.Response {
+        const args = try req.decode(@FieldType(desktop.Access, "action"));
+        const reply = self.bus.access(req.io, .{ .action = args }) catch |err| return toolFailure(req, err);
+        defer reply.deinit();
+        return req.toolResult(.{ .performed = true });
+    }
+
+    fn clipboardRead(self: *McpServer, req: mcp.Request) !mcp.Response {
+        _ = try req.decode(struct {});
+        const reply = self.bus.clipboardRead(req.io) catch |err| return toolFailure(req, err);
+        defer reply.deinit();
+        return req.toolResult(.{ .text = reply.value });
+    }
+
+    fn clipboardWrite(self: *McpServer, req: mcp.Request) !mcp.Response {
+        const args = try req.decode(struct { text: []const u8 });
+        return self.queueInput(req, .{ .gesture = .{ .clipboard = .{ .text = args.text, .paste = false } } });
+    }
+
+    fn pasteText(self: *McpServer, req: mcp.Request) !mcp.Response {
+        const args = try req.decode(struct { text: []const u8, if_focused: ?[]const u8 = null });
+        return self.queueInput(req, .{ .if_focused = args.if_focused, .gesture = .{ .clipboard = .{ .text = args.text, .paste = true } } });
     }
 
     fn queueInput(self: *McpServer, req: mcp.Request, command: desktop.Input) !mcp.Response {
