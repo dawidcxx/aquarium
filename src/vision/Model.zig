@@ -91,17 +91,19 @@ const Letterbox = struct {
 
 /// Loaded ncnn nets plus the OCR dictionary. Owned by the model service.
 pub const Model = struct {
+    vulkan: bool = false,
     ui_net: c.ncnn_net_t = null,
     det_net: c.ncnn_net_t = null,
     rec_net: c.ncnn_net_t = null,
     keys: std.ArrayList([]const u8) = .empty,
 
-    fn loadOcr(gpa: std.mem.Allocator) !Model {
-        var model: Model = .{};
+    fn loadOcr(gpa: std.mem.Allocator, vulkan: bool) !Model {
+        var model: Model = .{ .vulkan = vulkan };
         errdefer model.deinit(gpa);
 
-        model.det_net = try loadModel(ocr_det_param, ocr_det_bin);
-        model.rec_net = try loadModel(ocr_rec_param, ocr_rec_bin);
+        model.det_net = try loadModel(ocr_det_param, ocr_det_bin, vulkan);
+        // Recognition runs once per word; GPU dispatch costs more than it saves.
+        model.rec_net = try loadModel(ocr_rec_param, ocr_rec_bin, false);
 
         var it = std.mem.splitScalar(u8, ocr_keys, '\n');
         while (it.next()) |line| {
@@ -128,12 +130,12 @@ pub const Model = struct {
             .arena = std.heap.ArenaAllocator.init(scratch),
             .value = .{ .width = size.width, .height = size.height, .region = crop },
         };
-        if (self.det_net == null) self.* = loadOcr(scratch) catch |err| switch (err) {
+        if (self.det_net == null) self.* = loadOcr(scratch, self.vulkan) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return error.OcrUnavailable,
         };
         if (describe and self.ui_net == null)
-            self.ui_net = loadModel(ui_param, ui_bin) catch return error.VisionUnavailable;
+            self.ui_net = loadModel(ui_param, ui_bin, self.vulkan) catch return error.VisionUnavailable;
 
         const image: Image = .{ .width = crop.width, .height = crop.height, .pixels = rgb };
 
@@ -156,17 +158,19 @@ fn inferenceError(err: anyerror) error{ OutOfMemory, InferenceFailed } {
     return if (err == error.OutOfMemory) error.OutOfMemory else error.InferenceFailed;
 }
 
-fn loadModel(param: [:0]const u8, bin: []const u8) !c.ncnn_net_t {
+fn loadModel(param: [:0]const u8, bin: []const u8, vulkan: bool) !c.ncnn_net_t {
     const net = c.ncnn_net_create() orelse return error.ModelLoadFailed;
     errdefer c.ncnn_net_destroy(net);
     const opt = c.ncnn_net_get_option(net) orelse return error.ModelLoadFailed;
 
     c.ncnn_option_set_num_threads(opt, 4);
-    c.ncnn_option_set_use_vulkan_compute(opt, 0);
+    c.ncnn_option_set_use_vulkan_compute(opt, @intFromBool(vulkan));
     if (c.ncnn_net_load_param_memory(net, param.ptr) != 0) return error.ModelLoadFailed;
 
     // Memory model loading returns the number of bytes consumed.
     if (c.ncnn_net_load_model_memory(net, bin.ptr) != bin.len) return error.ModelLoadFailed;
+    if (vulkan and c.ncnn_option_get_use_vulkan_compute(opt) == 0)
+        std.log.warn("ncnn Vulkan unavailable, using CPU inference", .{});
     return net;
 }
 

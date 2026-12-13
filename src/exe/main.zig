@@ -132,7 +132,7 @@ fn run(
     try select.concurrent(.river, river.RiverProcess.run, .{ io, gpa, parent_env, program_options });
     try select.concurrent(.wayland, river.RiverConnection.run, .{ &connection, io, gpa, path, &session.ready });
     try select.concurrent(.clients, process_supervisor.run, .{ &bus, io, gpa, parent_env, &session });
-    try select.concurrent(.vision, vision.run, .{ &bus, io, gpa, path });
+    try select.concurrent(.vision, vision.run, .{ &bus, io, gpa, path, program_options.ocr_backend == .gpu });
     try select.concurrent(.accessibility, accessibility.run, .{ &bus, io, gpa, parent_env, &session, address });
     try select.concurrent(.mcp, McpServer.run, .{ &server, io, gpa });
 

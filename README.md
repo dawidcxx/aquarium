@@ -64,6 +64,16 @@ You don't need to install River separately.
 
 To try Aquarium without installing, run `nix run github:dawidcxx/aquarium`.
 
+## Vision acceleration
+
+`AQUARIUM_OCR_BACKEND=gpu` (default) requests Vulkan for text and UI
+detection, with CPU fallback when Vulkan is unavailable. Word recognition
+stays on the CPU. Set `AQUARIUM_OCR_BACKEND=cpu` to run all inference on
+the CPU. Detected text and bounds can vary slightly between backends.
+
+The first OCR request loads the text models. The first `describe_desktop`
+also loads the UI detector. Each model stays loaded until the session ends.
+
 ## Build from source
 
 With Nix, run `nix develop` in the repository root, then `zig build` and

@@ -9,9 +9,9 @@ const Io = std.Io;
 
 pub const RunError = std.mem.Allocator.Error || Io.Cancelable;
 
-pub fn run(bus: *Bus, io: Io, gpa: std.mem.Allocator, path: []const u8) RunError!void {
+pub fn run(bus: *Bus, io: Io, gpa: std.mem.Allocator, path: []const u8, vulkan: bool) RunError!void {
     defer bus.closeVision(io);
-    var model: Model = .{};
+    var model: Model = .{ .vulkan = vulkan };
     defer model.deinit(std.heap.smp_allocator);
     while (true) {
         const request = bus.receiveObservation(io) catch |err| switch (err) {
