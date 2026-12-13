@@ -6,6 +6,7 @@ const lib = @import("lib");
 const river = @import("river");
 const McpServer = @import("mcp").McpServer;
 const process_supervisor = @import("process_supervisor");
+const vision = @import("vision");
 
 const logger = std.log.scoped(.aqua);
 
@@ -71,6 +72,7 @@ pub fn main(init: std.process.Init) !void {
         .river => |term| logger.info("river exited: {any}", .{try term}),
         .wayland => |result| try result,
         .clients => |result| try result,
+        .vision => |result| try result,
         .mcp => |result| try result,
     }
 }
@@ -80,6 +82,7 @@ const SessionEvent = union(enum) {
     river: river.RiverProcess.RunError!std.process.Child.Term,
     wayland: river.RiverConnection.RunError!void,
     clients: process_supervisor.RunError!void,
+    vision: vision.RunError!void,
     mcp: McpServer.RunError!void,
 };
 
@@ -115,7 +118,7 @@ fn run(
     };
     var server: McpServer = .{ .session = &session, .bus = &bus };
 
-    var select_buf: [5]SessionEvent = undefined;
+    var select_buf: [6]SessionEvent = undefined;
     var select: std.Io.Select(SessionEvent) = .init(io, &select_buf);
     defer select.cancelDiscard();
 
@@ -123,6 +126,7 @@ fn run(
     try select.concurrent(.river, river.RiverProcess.run, .{ io, gpa, parent_env, program_options });
     try select.concurrent(.wayland, river.RiverConnection.run, .{ &connection, io, gpa, path, &session.ready });
     try select.concurrent(.clients, process_supervisor.run, .{ &bus, io, gpa, parent_env, &session });
+    try select.concurrent(.vision, vision.run, .{ &bus, io, gpa, parent_env, &session });
     try select.concurrent(.mcp, McpServer.run, .{ &server, io, gpa });
 
     return select.await();

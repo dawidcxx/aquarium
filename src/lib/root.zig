@@ -8,3 +8,4 @@ pub const XdgRuntimeDir = @import("XdgRuntimeDir.zig").XdgRuntimeDir;
 test "lib" {
     std.testing.refAllDecls(@This());
 }
+pub const desktop = @import("Desktop.zig");

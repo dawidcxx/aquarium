@@ -42,6 +42,14 @@ pub fn build(b: *std.Build) void {
         .imports = &.{.{ .name = "stdx", .module = stdx }},
     });
 
+    const xkb = b.addTranslateC(.{
+        .root_source_file = b.path("src/river/xkbcommon_c.h"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    xkb.linkSystemLibrary("xkbcommon", .{});
+
     const river = b.addModule("river", .{
         .root_source_file = b.path("src/river/root.zig"),
         .target = target,
@@ -50,8 +58,30 @@ pub fn build(b: *std.Build) void {
             .{ .name = "lib", .module = lib },
             .{ .name = "stdx", .module = stdx },
             .{ .name = "wayland", .module = wayland },
+            .{ .name = "xkbcommon", .module = xkb.createModule() },
         },
     });
+    river.linkSystemLibrary("xkbcommon", .{});
+
+    const ncnn = b.addTranslateC(.{
+        .root_source_file = b.path("src/vision/ncnn_c.h"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    ncnn.linkSystemLibrary("ncnn", .{});
+    const vision = b.addModule("vision", .{
+        .root_source_file = b.path("src/vision/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "lib", .module = lib },
+            .{ .name = "zio", .module = zio },
+            .{ .name = "ncnn_c", .module = ncnn.createModule() },
+        },
+    });
+    vision.linkSystemLibrary("ncnn", .{});
+    vision.addCSourceFile(.{ .file = b.path("src/vision/stb_image_impl.c"), .flags = &.{"-std=c99"} });
 
     const mcp = b.addModule("mcp", .{
         .root_source_file = b.path("src/mcp/McpServer.zig"),
@@ -84,6 +114,7 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "river", .module = river },
                 .{ .name = "mcp", .module = mcp },
                 .{ .name = "process_supervisor", .module = process_supervisor },
+                .{ .name = "vision", .module = vision },
                 .{ .name = "zio", .module = zio },
             },
         }),

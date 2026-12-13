@@ -10,13 +10,27 @@ For example, you could ask a model to open a spreadsheet, make a chart and paste
 
 ## What works today
 
-Aquarium starts River with one virtual display and exposes an MCP server over stdio. Use `session_info` to get the display name and runtime directory, or `spawn_client` to launch a process in the session.
+Aquarium starts River with one virtual display and speaks MCP over stdio. The
+tools cover the whole observe/act/verify loop:
 
-`mouse_move` moves the pointer using normalized coordinates from 0 to 1, with the origin at the top-left. Window management, clicking and keyboard input are still to come. We also plan to integrate a vision model that labels what's on screen so the LLM can identify things like buttons and text fields.
+- **Session:** `session_info`, `spawn_client`
+- **Windows:** `list_windows`, `focus_window`, `close_window`, `wait_for`
+- **Pointer and keyboard:** `mouse_move`, `mouse_click`, `mouse_scroll`,
+  `mouse_drag`, `press_key`, `type_text`
+- **Screen reading:** `screenshot` (PNG), `read_text`, `find_text`,
+  `describe_desktop`
+
+`read_text` and `find_text` return normalized centers for the labels they
+recognize, so a text-only model can click what it reads. `describe_desktop`
+adds UI labels such as `button`, `input` and `menu` using the same on-device
+models as the original demo. See [docs/mcp.md](docs/mcp.md) for the interface
+and an example workflow.
 
 ## Try it
 
-You'll need Linux, Zig 0.17.1, the Wayland client development files and a version of River that supports `river-window-management-v1`.
+You'll need Linux, Zig 0.17.1, the Wayland client development files,
+libxkbcommon, ncnn, `grim` and a version of River that supports
+`river-window-management-v1`.
 
 ```sh
 zig build

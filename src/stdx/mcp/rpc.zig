@@ -34,6 +34,22 @@ pub const Request = struct {
         });
     }
 
+    pub fn toolImage(self: Request, metadata: anytype, mime_type: []const u8, image: []const u8) !Response {
+        const encoder = std.base64.standard.Encoder;
+        const data = try self.arena.alloc(u8, encoder.calcSize(image.len));
+        _ = encoder.encode(data, image);
+        const text = try json.Stringify.valueAlloc(self.arena, metadata, .{});
+        return self.result(.{
+            .resultType = "complete",
+            .content = .{
+                .{ .type = "text", .text = text },
+                .{ .type = "image", .mimeType = mime_type, .data = data },
+            },
+            .structuredContent = metadata,
+            .isError = false,
+        });
+    }
+
     /// An expected tool execution failure, distinct from a JSON-RPC error.
     pub fn toolError(self: Request, message: []const u8) !Response {
         return self.result(.{

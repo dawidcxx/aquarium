@@ -4,6 +4,10 @@ const client = @import("wayland").client;
 const wl = client.wl;
 const Manager = client.river.WindowManagerV1;
 const MouseMove = @import("lib").AppEventBus.MouseMove;
+const lib = @import("lib");
+const desktop = lib.desktop;
+const Windows = @import("Windows.zig");
+const Keyboard = @import("Keyboard.zig");
 
 pub const WaylandClient = struct {
     gpa: std.mem.Allocator,
@@ -15,25 +19,31 @@ pub const WaylandClient = struct {
     keyboard_manager: ?*client.zwp.VirtualKeyboardManagerV1 = null,
     seat: ?*wl.Seat = null,
     output: ?*wl.Output = null,
-    children: std.ArrayList(*wl.Proxy) = .empty,
-    ready: bool = false,
+    keyboard: ?Keyboard = null,
+    windows: Windows,
+    managed: bool = false,
     failure: ?Error = null,
 
     pub const Error = error{ OutOfMemory, WindowManagerUnavailable, WindowManagerFinished, WaylandDisconnected };
 
     // Listener data points at self, so initialize in place.
-    pub fn init(self: *WaylandClient, gpa: std.mem.Allocator, stream: std.Io.net.Stream) !void {
+    pub fn init(self: *WaylandClient, io: std.Io, gpa: std.mem.Allocator, stream: std.Io.net.Stream, bus: *lib.AppEventBus) !void {
         const display = try wl.Display.connectToFd(try net.duplicateHandle(stream));
         errdefer display.disconnect();
         const registry = try display.getRegistry();
-        self.* = .{ .gpa = gpa, .display = display, .registry = registry };
+        self.* = .{
+            .gpa = gpa,
+            .display = display,
+            .registry = registry,
+            .windows = .{ .io = io, .gpa = gpa, .bus = bus },
+        };
         registry.setListener(*WaylandClient, onRegistry, self);
     }
 
     pub fn deinit(self: *WaylandClient) void {
         if (self.pointer) |pointer| pointer.destroy();
-        for (self.children.items) |proxy| proxy.destroy();
-        self.children.deinit(self.gpa);
+        if (self.keyboard) |keyboard| keyboard.deinit();
+        self.windows.deinit();
         inline for (.{ self.manager, self.pointer_manager, self.keyboard_manager, self.seat, self.output }) |proxy| {
             if (proxy) |p| wl.Proxy.destroy(@ptrCast(p));
         }
@@ -41,28 +51,105 @@ pub const WaylandClient = struct {
         self.display.disconnect();
     }
 
-    pub fn requestManage(self: *WaylandClient) void {
-        self.manager.?.manageDirty();
-    }
-
     /// Queue motion and its frame on the actor-owned connection. Completion
     /// acknowledges submission, not delivery to an application or a new frame.
     pub fn mouseMove(self: *WaylandClient, io: std.Io, position: MouseMove) MouseMove.Result {
-        if (!position.valid()) return error.InvalidCoordinates;
-        if (self.pointer == null) {
-            const manager = self.pointer_manager orelse return error.InputUnavailable;
-            const seat = self.seat orelse return error.InputUnavailable;
-            const output = self.output orelse return error.InputUnavailable;
+        move(self.pointer orelse return error.InputUnavailable, now(io), position);
+    }
+
+    pub fn setupInput(self: *WaylandClient, io: std.Io) (std.Io.Cancelable || std.mem.Allocator.Error)!void {
+        const seat = self.seat orelse return;
+        if (self.keyboard_manager) |manager| {
+            self.keyboard = Keyboard.init(io, manager, seat) catch |err| switch (err) {
+                error.InputUnavailable => blk: {
+                    std.log.warn("virtual keyboard setup failed", .{});
+                    break :blk null;
+                },
+                else => |e| return e,
+            };
+        }
+        if (self.pointer_manager) |manager| {
+            const output = self.output orelse return;
             self.pointer = if (wl.Proxy.getVersion(@ptrCast(manager)) >= 2)
                 try manager.createVirtualPointerWithOutput(seat, output)
             else
                 try manager.createVirtualPointer(seat);
         }
-        const pointer = self.pointer.?;
-        const time: u32 = @truncate(@as(u64, @intCast(std.Io.Clock.awake.now(io).toMilliseconds())));
+    }
+
+    fn now(io: std.Io) u32 {
+        return @truncate(@as(u64, @intCast(std.Io.Clock.awake.now(io).toMilliseconds())));
+    }
+
+    fn move(pointer: *client.zwlr.VirtualPointerV1, time: u32, position: desktop.Point) void {
         const extent = 1_000_000;
         pointer.motionAbsolute(time, @intFromFloat(position.x * extent), @intFromFloat(position.y * extent), extent, extent);
         pointer.frame();
+    }
+
+    pub fn input(self: *WaylandClient, io: std.Io, command: desktop.Input) desktop.InputError!void {
+        if (command.if_focused) |id| {
+            const expected = desktop.windowId(id) orelse return error.FocusChanged;
+            if (self.windows.focused != expected or self.windows.requested_focus != expected)
+                return error.FocusChanged;
+        }
+        const time = now(io);
+        switch (command.gesture) {
+            .click => |click| {
+                const pointer = self.pointer orelse return error.InputUnavailable;
+                move(pointer, time, click.at);
+                for (0..click.count) |_| {
+                    pointer.button(time, buttonCode(click.button), .pressed);
+                    pointer.frame();
+                    pointer.button(time, buttonCode(click.button), .released);
+                    pointer.frame();
+                }
+            },
+            .scroll => |scroll| {
+                const pointer = self.pointer orelse return error.InputUnavailable;
+                move(pointer, time, scroll.at);
+                pointer.axisSource(.wheel);
+                if (scroll.dx != 0) pointer.axisDiscrete(time, .horizontal_scroll, wheel(scroll.dx), scroll.dx);
+                if (scroll.dy != 0) pointer.axisDiscrete(time, .vertical_scroll, wheel(scroll.dy), scroll.dy);
+                pointer.frame();
+            },
+            .drag => |drag| {
+                const pointer = self.pointer orelse return error.InputUnavailable;
+                move(pointer, time, drag.from);
+                pointer.button(time, buttonCode(drag.button), .pressed);
+                pointer.frame();
+                const steps = 12;
+                for (1..steps + 1) |step| {
+                    const t = @as(f64, @floatFromInt(step)) / steps;
+                    move(pointer, time, .{
+                        .x = drag.from.x + (drag.to.x - drag.from.x) * t,
+                        .y = drag.from.y + (drag.to.y - drag.from.y) * t,
+                    });
+                }
+                pointer.button(time, buttonCode(drag.button), .released);
+                pointer.frame();
+            },
+            .key => |key| {
+                const keyboard = self.keyboard orelse return error.InputUnavailable;
+                try keyboard.press(time, key.key, key.modifiers);
+            },
+            .text => |text| {
+                const keyboard = self.keyboard orelse return error.InputUnavailable;
+                try keyboard.typeText(self.gpa, time, text);
+            },
+        }
+    }
+
+    fn buttonCode(button: desktop.Button) u32 {
+        return switch (button) {
+            .left => 0x110,
+            .right => 0x111,
+            .middle => 0x112,
+        };
+    }
+
+    fn wheel(steps: i32) wl.Fixed {
+        return .fromDouble(@floatFromInt(steps * 15));
     }
 
     /// Only the actor reads the display. Call once after the stream becomes readable.
@@ -71,6 +158,7 @@ pub const WaylandClient = struct {
             return error.WaylandDisconnected;
         if (self.display.dispatchPending() != .SUCCESS) return error.WaylandDisconnected;
         if (self.failure) |err| return err;
+        if (self.windows.failure) |err| return err;
     }
 
     /// Returns true if the socket needs to become writable before flushing again.
@@ -109,43 +197,15 @@ pub const WaylandClient = struct {
         switch (event) {
             .unavailable => self.failure = error.WindowManagerUnavailable,
             .finished => self.failure = error.WindowManagerFinished,
-            .window => |ev| self.track(ev.id, onWindow),
-            .seat => |ev| self.track(ev.id, onSeat),
-            .output => |ev| self.track(ev.id, onOutput),
+            .window => |ev| self.windows.addWindow(ev.id),
+            .seat => |ev| self.windows.addSeat(ev.id),
+            .output => |ev| self.windows.addOutput(ev.id),
             .manage_start => {
-                self.ready = true;
-                manager.manageFinish();
+                self.managed = true;
+                self.windows.manage(manager);
             },
-            .render_start => manager.renderFinish(),
+            .render_start => self.windows.render(manager),
             else => {},
         }
-    }
-
-    fn track(self: *WaylandClient, object: anytype, comptime listener: anytype) void {
-        const proxy: *wl.Proxy = @ptrCast(object);
-        self.children.append(self.gpa, proxy) catch {
-            proxy.destroy();
-            self.failure = error.OutOfMemory;
-            return;
-        };
-        object.setListener(*WaylandClient, listener, self);
-    }
-
-    fn remove(self: *WaylandClient, object: anytype) void {
-        const index = std.mem.indexOfScalar(*wl.Proxy, self.children.items, @ptrCast(object)).?;
-        _ = self.children.swapRemove(index);
-        object.destroy();
-    }
-
-    fn onWindow(window: *client.river.WindowV1, event: client.river.WindowV1.Event, self: *WaylandClient) void {
-        if (event == .closed) self.remove(window);
-    }
-
-    fn onSeat(seat: *client.river.SeatV1, event: client.river.SeatV1.Event, self: *WaylandClient) void {
-        if (event == .removed) self.remove(seat);
-    }
-
-    fn onOutput(output: *client.river.OutputV1, event: client.river.OutputV1.Event, self: *WaylandClient) void {
-        if (event == .removed) self.remove(output);
     }
 };

@@ -53,13 +53,13 @@ pub fn EventBus(comptime Message: type) type {
             };
             // The consumer owns the second reference after successful handoff.
             try request.ready.wait(io);
-            return request.result;
+            return request.takeResult();
         }
     };
 }
 
-/// The consumer must complete every accepted request exactly once. Result data
-/// must not borrow the request arena, which is freed after both parties finish.
+/// The consumer must complete every accepted request exactly once. Owned
+/// results can implement deinit() for cleanup when a caller abandons its reply.
 pub fn Request(comptime PayloadType: type, comptime ResultType: type) type {
     return struct {
         const Self = @This();
@@ -70,7 +70,13 @@ pub fn Request(comptime PayloadType: type, comptime ResultType: type) type {
         payload: Payload,
         refs: std.atomic.Value(u8) = .init(2),
         ready: Io.Event = .unset,
-        result: Result = undefined,
+        result: ?Result = null,
+
+        const Value = switch (@typeInfo(Result)) {
+            .error_union => |info| info.payload,
+            else => Result,
+        };
+        const owns_result = @typeInfo(Value) == .@"struct" and @hasDecl(Value, "deinit");
 
         fn create(gpa: Allocator, payload: Payload) Allocator.Error!*Self {
             var arena = std.heap.ArenaAllocator.init(gpa);
@@ -84,9 +90,21 @@ pub fn Request(comptime PayloadType: type, comptime ResultType: type) type {
 
         fn release(self: *Self) void {
             if (self.refs.fetchSub(1, .acq_rel) == 1) {
+                if (owns_result) {
+                    if (self.result) |result| switch (@typeInfo(Result)) {
+                        .error_union => if (result) |value| value.deinit() else |_| {},
+                        else => result.deinit(),
+                    };
+                }
                 var arena = self.arena;
                 arena.deinit();
             }
+        }
+
+        fn takeResult(self: *Self) Result {
+            const result = self.result.?;
+            self.result = null;
+            return result;
         }
 
         pub fn complete(self: *Self, io: Io, result: Result) void {

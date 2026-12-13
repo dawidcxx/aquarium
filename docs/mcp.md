@@ -1,8 +1,6 @@
 # Aquarium MCP interface
 
-**Proposal.** Today `session_info`, `spawn_client` and `mouse_move` work.
-Everything else below is planned. Use `tools/list` to discover what the running
-server supports.
+All tools below are implemented and advertised by `tools/list`.
 
 One stdio connection controls one headless desktop with one display, keyboard
 and pointer. An agent can work without seeing images: read the visible labels,
@@ -28,12 +26,12 @@ describe_desktop {}
 ```
 
 Suppose the dialog is `w2` and its filename field is already focused. Select
-the current name, enter a new one, then locate the exact **Save** label.
+the current name, enter a new one, then locate the **Save** button.
 
 ```text
 press_key        {"key":"a","modifiers":["ctrl"],"if_focused":"w2"}
 type_text        {"text":"quarterly.odt","if_focused":"w2"}
-find_text        {"text":"Save","match":"exact"}
+find_text        {"text":"Save"}
 mouse_click      {"x":0.8,"y":0.85,"if_focused":"w2"}
 wait_for         {"closed":"w2"}
 wait_for         {"window":{"id":"w1","title_contains":"quarterly.odt"}}
@@ -117,7 +115,7 @@ Keep the demo's `{width,height,nodes}` and each node's `text`, `bounds` and
 ```
 
 The prior demo ran ScreenParser for UI detection and PP-OCRv3 for text
-detection and recognition through ncnn. Preserve its merge behavior:
+detection and recognition through ncnn. Keep its merge behavior:
 
 1. Emit each recognized text region with its own bounds. Use the best
    overlapping UI detection's appearance if it covers at least half the text
@@ -132,16 +130,22 @@ state or keyboard focus. A labeled node's box may be smaller than its control.
 ### `read_text(region?)` — extract visible text
 
 Expose the demo's OCR stage independently, without UI detection. Return
-`{width,height,text,regions}`. Each region has `{text,bounds,center}`.
-`text` joins the ordered strings with newlines; it does not reconstruct
-columns or infer table cells. No text yields `text:""` and `regions:[]`.
+`{width,height,text,regions}`. Each region is one detected text line with
+`{text,bounds,center}`. Words in a line are separated by single spaces:
+detected lines are split at wide blank columns and each word is recognized
+separately, because this recognizer is unreliable about the space class.
+`text` joins the ordered lines with newlines; it does not reconstruct columns
+or infer table cells. No text yields `text:""` and `regions:[]`.
 
 ### `find_text(text, match?, case_sensitive?, region?)` — locate a label
 
-Search the same OCR regions as `read_text`. `text` is nonempty. `match` is
-`contains` (default) or `exact`; both are literal, per region, with no regex
+Search the same text-line regions as `read_text`. `text` is nonempty. `match`
+is `contains` (default) or `exact`; both are literal, per region, with no regex
 or fuzzy matching. Default `case_sensitive:false` folds ASCII letters only.
-Return **all** matches, without clicking or choosing among duplicates.
+Return **all** matches, without clicking or choosing among duplicates. Because
+regions are lines, use `contains` to find one word in a longer line; `exact`
+requires the whole line to equal the query. The returned `center` is the line
+center, which is precise when the line is one label or button.
 
 ```json
 {"width":1000,"height":800,"matches":[{"text":"Save","bounds":{"x":780,"y":670,"width":40,"height":20},"center":{"x":0.8,"y":0.85}}]}
@@ -199,21 +203,23 @@ is a tool error immediately. A wait observes state; it never repeats an action.
 Prefer a positive signal such as a new title over assuming a single missed
 OCR detection means a dialog closed.
 
-## Implementation boundaries
+## Implementation notes
 
-- MCP decodes arguments and formats replies. Keep application validation and
-  typed calls in `lib.AppEventBus`. Each destination consumes its own inbox.
-- River owns windows, input and frame capture. Apply focus/close during
-  `manage_start` via `manage_dirty`. Keep dispatching while waiting for
-  protocol events. Distinguish requested policy from observed state.
-- Return owned snapshots. Release them after serialization or abandonment,
-  including late completions after cancellation. Never lend mutable window
-  state or a caller's scratch arena to a worker.
-- Run image encoding and inference off the cooperative executor. Reuse loaded
-  models and bound concurrent frame work. Window waits use state changes;
-  text waits sample at a bounded rate with one inference in flight per wait.
-  Canceling a wait stops future samples and releases its subscription.
-- Implement windows and window waits first, then input, capture, OCR and UI
-  detection. Advertise only supported tools. `describe_desktop` was the demo's
-  public vision tool; `read_text`, `find_text` and text waits are new views
-  over its OCR pipeline.
+- MCP decodes arguments and formats replies. Application validation and typed
+  calls live in `lib.AppEventBus`. Each destination consumes its own inbox.
+- River owns windows, input and frame capture. Focus and close are applied
+  during `manage_start` via `manage_dirty`; the actor keeps dispatching while
+  they wait. `focus_window` and `close_window` acknowledge the request, while
+  `wait_for` observes the actual result.
+- Replies are owned snapshots. The request arena is released after
+  serialization or abandonment, including late completions after cancellation.
+- Captures run `grim` with a capture-only Wayland connection, so the
+  window-management actor never blocks on encoding. OCR and UI inference run
+  on a blocking thread with one request in flight; the loaded ncnn nets are
+  reused for the session.
+- Window waits sleep on a revision counter that River bumps on state changes.
+  Text waits sample at 250 ms intervals and stop on cancellation. Timeouts are
+  tool errors, not protocol errors.
+- `describe_desktop` was the demo's public vision tool. `read_text`,
+  `find_text` and text waits expose its OCR stage separately; the screenshot
+  tool works without any model.

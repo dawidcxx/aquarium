@@ -1,6 +1,7 @@
 const std = @import("std");
 const Io = std.Io;
 const stdx = @import("stdx");
+const desktop = @import("Desktop.zig");
 
 pub const AppEventBus = struct {
     pub const Spawn = struct {
@@ -15,36 +16,46 @@ pub const AppEventBus = struct {
         }
     };
 
-    pub const MouseMove = struct {
-        /// Absolute coordinates normalized to the virtual display, from 0 to 1.
-        x: f64,
-        y: f64,
-
-        pub const Result = error{ OutOfMemory, InputUnavailable, InvalidCoordinates, Canceled, Closed }!void;
-
-        pub fn clone(self: MouseMove, _: std.mem.Allocator) std.mem.Allocator.Error!MouseMove {
+    pub const MouseMove = desktop.Point;
+    const Empty = struct {
+        pub fn clone(self: Empty, _: std.mem.Allocator) std.mem.Allocator.Error!Empty {
             return self;
-        }
-
-        pub fn valid(self: MouseMove) bool {
-            return std.math.isFinite(self.x) and std.math.isFinite(self.y) and
-                self.x >= 0 and self.x <= 1 and self.y >= 0 and self.y <= 1;
         }
     };
 
     pub const SpawnRequest = stdx.Request(Spawn, Spawn.Result);
-    pub const MouseMoveRequest = stdx.Request(MouseMove, MouseMove.Result);
-
-    /// Supported application calls. Submission methods choose the destination;
-    /// only that destination receives and completes its requests.
-    pub const Call = union(enum) {
-        spawn_client: *SpawnRequest,
-        mouse_move: *MouseMoveRequest,
-    };
+    pub const ActionError = error{ Canceled, Closed, OutOfMemory, WindowNotFound, InputUnavailable, TooManyRequests };
+    pub const ActionRequest = stdx.Request(desktop.WindowAction, ActionError!void);
+    pub const WindowResult = (std.mem.Allocator.Error || ReceiveError)!desktop.Owned(desktop.Windows);
+    pub const ObservationResult = error{
+        Canceled,
+        Closed,
+        OutOfMemory,
+        InvalidArguments,
+        CaptureUnavailable,
+        ScreenshotFailed,
+        OcrUnavailable,
+        VisionUnavailable,
+        InferenceFailed,
+    }!desktop.Owned(desktop.Frame);
+    pub const ObservationRequest = stdx.Request(desktop.Observation, ObservationResult);
 
     pub const WaylandCommand = union(enum) {
-        mouse_move: *MouseMoveRequest,
+        mouse_move: *stdx.Request(MouseMove, MouseMove.Result),
+        windows: *stdx.Request(Empty, WindowResult),
+        output_size: *stdx.Request(Empty, ?desktop.Size),
+        window_action: *ActionRequest,
+        input: *stdx.Request(desktop.Input, desktop.InputError!void),
+
+        pub fn cancel(self: WaylandCommand, io: Io) void {
+            switch (self) {
+                .output_size => |request| request.complete(io, null),
+                inline else => |request| request.complete(io, error.Canceled),
+            }
+        }
     };
+    const VisionCommand = union(enum) { observe: *ObservationRequest };
+    const ProcessCommand = union(enum) { spawn_client: *SpawnRequest };
 
     pub const ReceiveError = Io.Cancelable || Io.QueueClosedError;
     pub const SpawnError = std.process.SpawnError || Io.ConcurrentError ||
@@ -52,13 +63,16 @@ pub const AppEventBus = struct {
 
     // Destination inboxes are internal to the application bus. There is no
     // dispatcher task: each actor consumes directly from its own inbox.
-    processes: stdx.EventBus(Call),
-    wayland: stdx.EventBus(Call),
+    processes: stdx.EventBus(ProcessCommand),
+    wayland: stdx.EventBus(WaylandCommand),
+    vision: stdx.EventBus(VisionCommand),
+    window_revision: std.atomic.Value(u32) = .init(0),
 
     pub fn init(gpa: std.mem.Allocator) AppEventBus {
         return .{
             .processes = .{ .gpa = gpa },
             .wayland = .{ .gpa = gpa },
+            .vision = .{ .gpa = gpa },
         };
     }
 
@@ -77,10 +91,7 @@ pub const AppEventBus = struct {
 
     /// The process supervisor is the sole receiver and completes every request.
     pub fn receiveProcess(self: *AppEventBus, io: Io) ReceiveError!*SpawnRequest {
-        return switch (try self.processes.receive(io)) {
-            .spawn_client => |request| request,
-            .mouse_move => unreachable,
-        };
+        return (try self.processes.receive(io)).spawn_client;
     }
 
     pub fn closeProcesses(self: *AppEventBus, io: Io) void {
@@ -89,14 +100,56 @@ pub const AppEventBus = struct {
 
     /// The Wayland actor is the sole receiver and completes every request.
     pub fn receiveWayland(self: *AppEventBus, io: Io) ReceiveError!WaylandCommand {
-        return switch (try self.wayland.receive(io)) {
-            .mouse_move => |request| .{ .mouse_move = request },
-            .spawn_client => unreachable,
-        };
+        return self.wayland.receive(io);
     }
 
     pub fn closeWayland(self: *AppEventBus, io: Io) void {
         self.wayland.close(io);
+    }
+
+    pub fn listWindows(self: *AppEventBus, io: Io) WindowResult {
+        return self.wayland.call(io, .windows, .{});
+    }
+
+    pub fn outputSize(self: *AppEventBus, io: Io) (std.mem.Allocator.Error || ReceiveError)!?desktop.Size {
+        return self.wayland.call(io, .output_size, .{});
+    }
+
+    pub fn windowAction(self: *AppEventBus, io: Io, id: []const u8, kind: @FieldType(desktop.WindowAction, "kind")) ActionError!void {
+        return self.wayland.call(io, .window_action, .{ .id = desktop.windowId(id) orelse return error.WindowNotFound, .kind = kind });
+    }
+
+    pub fn input(self: *AppEventBus, io: Io, command: desktop.Input) desktop.InputError!void {
+        if (!command.valid()) return error.InvalidArguments;
+        return self.wayland.call(io, .input, command);
+    }
+
+    pub fn windowRevision(self: *AppEventBus) u32 {
+        return self.window_revision.load(.acquire);
+    }
+
+    pub fn windowsChanged(self: *AppEventBus, io: Io) void {
+        _ = self.window_revision.fetchAdd(1, .release);
+        io.futexWake(u32, &self.window_revision.raw, std.math.maxInt(u32));
+    }
+
+    pub fn waitForWindowChange(self: *AppEventBus, io: Io, revision: u32, timeout: Io.Timeout) Io.Cancelable!void {
+        try io.futexWaitTimeout(u32, &self.window_revision.raw, revision, timeout);
+    }
+
+    pub fn observe(self: *AppEventBus, io: Io, observation: desktop.Observation) ObservationResult {
+        if (observation.region) |region| {
+            if (region.width == 0 or region.height == 0) return error.InvalidArguments;
+        }
+        return self.vision.call(io, .observe, observation);
+    }
+
+    pub fn receiveObservation(self: *AppEventBus, io: Io) ReceiveError!*ObservationRequest {
+        return (try self.vision.receive(io)).observe;
+    }
+
+    pub fn closeVision(self: *AppEventBus, io: Io) void {
+        self.vision.close(io);
     }
 };
 
