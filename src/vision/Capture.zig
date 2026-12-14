@@ -1,4 +1,4 @@
-//! One screencopy frame on an independent, deadline-bound Wayland connection.
+//! Lazy Wayland connection owned by the vision worker. Listeners point at self.
 const std = @import("std");
 const Io = std.Io;
 const linux = std.os.linux;
@@ -10,9 +10,11 @@ const Manager = client.zwlr.ScreencopyManagerV1;
 const Frame = client.zwlr.ScreencopyFrameV1;
 const Capture = @This();
 
-stream: Io.net.Stream,
-display: *wl.Display,
-deadline: Io.Timestamp,
+io: Io,
+path: []const u8,
+stream: ?Io.net.Stream = null,
+display: *wl.Display = undefined,
+deadline: Io.Timestamp = undefined,
 manager: ?*Manager = null,
 output: ?*wl.Output = null,
 shm: ?*wl.Shm = null,
@@ -21,35 +23,54 @@ inverted: bool = false,
 ready: bool = false,
 failed: bool = false,
 
-pub fn grab(io: Io, path: []const u8, crop: desktop.Rect, rgb: []u8) !void {
-    const address = try Io.net.UnixAddress.init(path);
-    const stream = try address.connect(io);
-    defer stream.close(io);
+pub fn deinit(self: *Capture) void {
+    const stream = self.stream orelse return;
+    inline for (.{ self.manager, self.output, self.shm }) |slot| {
+        if (slot) |proxy| wl.Proxy.destroy(@ptrCast(proxy));
+    }
+    self.display.disconnect();
+    stream.close(self.io);
+    self.* = .{ .io = self.io, .path = self.path };
+}
+
+fn connect(self: *Capture) !void {
+    const address = try Io.net.UnixAddress.init(self.path);
+    const stream = try address.connect(self.io);
+    errdefer stream.close(self.io);
     const display = try wl.Display.connectToFd(try net.duplicateHandle(stream));
-    defer display.disconnect();
-    var self: Capture = .{
-        .stream = stream,
-        .display = display,
-        .deadline = Io.Clock.awake.now(io).addDuration(.fromSeconds(5)),
-    };
+    self.display = display;
+    self.stream = stream;
+}
+
+fn bindGlobals(self: *Capture) !void {
+    const display = self.display;
     const registry = try display.getRegistry();
     defer registry.destroy();
-    defer inline for (.{ self.manager, self.output, self.shm }) |slot| {
-        if (slot) |proxy| wl.Proxy.destroy(@ptrCast(proxy));
-    };
-    registry.setListener(*Capture, onRegistry, &self);
+    registry.setListener(*Capture, onRegistry, self);
     const sync = try display.sync();
     defer sync.destroy();
-    sync.setListener(*Capture, onSync, &self);
-    while (!self.ready) try self.dispatch(io);
+    sync.setListener(*Capture, onSync, self);
+    while (!self.ready) try self.dispatch();
+}
+
+pub fn grab(self: *Capture, crop: desktop.Rect, rgb: []u8) !void {
+    // Abandon outstanding events on timeout, cancellation or protocol failure.
+    errdefer self.deinit();
+    self.deadline = Io.Clock.awake.now(self.io).addDuration(.fromSeconds(5));
+    if (self.stream == null) {
+        try self.connect();
+        try self.bindGlobals();
+    }
+    self.buffer = null;
+    self.inverted = false;
     self.ready = false;
     const manager = self.manager orelse return error.CaptureUnavailable;
     const output = self.output orelse return error.CaptureUnavailable;
     const shm = self.shm orelse return error.CaptureUnavailable;
     const frame = try manager.captureOutputRegion(0, output, @intCast(crop.x), @intCast(crop.y), @intCast(crop.width), @intCast(crop.height));
     defer frame.destroy();
-    frame.setListener(*Capture, onFrame, &self);
-    while (self.buffer == null) try self.dispatch(io);
+    frame.setListener(*Capture, onFrame, self);
+    while (self.buffer == null) try self.dispatch();
     const b = self.buffer.?;
     const len = @as(usize, b.stride) * b.height;
     if (b.width != crop.width or b.height != crop.height or b.stride < b.width * 4 or len > 128 * 1024 * 1024)
@@ -69,7 +90,7 @@ pub fn grab(io: Io, path: []const u8, crop: desktop.Rect, rgb: []u8) !void {
     const buffer = try pool.createBuffer(0, @intCast(b.width), @intCast(b.height), @intCast(b.stride), b.format);
     defer buffer.destroy();
     frame.copy(buffer);
-    while (!self.ready) try self.dispatch(io);
+    while (!self.ready) try self.dispatch();
     for (0..b.height) |y| {
         const row = if (self.inverted) b.height - 1 - y else y;
         const src = pixels[row * b.stride ..];
@@ -81,17 +102,18 @@ pub fn grab(io: Io, path: []const u8, crop: desktop.Rect, rgb: []u8) !void {
     }
 }
 
-fn dispatch(self: *Capture, io: Io) !void {
+fn dispatch(self: *Capture) !void {
+    const io = self.io;
     const timeout: Io.Timeout = .{ .deadline = .{ .clock = .awake, .raw = self.deadline } };
     while (true) {
         if (Io.Clock.awake.now(io).compare(.gte, self.deadline)) return error.Timeout;
         switch (self.display.flush()) {
             .SUCCESS => break,
-            .AGAIN => try net.wait(self.stream, .send, .fromStd(timeout)),
+            .AGAIN => try net.wait(self.stream.?, .send, .fromStd(timeout)),
             else => return error.Disconnected,
         }
     }
-    try net.wait(self.stream, .recv, .fromStd(timeout));
+    try net.wait(self.stream.?, .recv, .fromStd(timeout));
     if (self.display.prepareRead() and self.display.readEvents() != .SUCCESS) return error.Disconnected;
     if (self.display.dispatchPending() != .SUCCESS or self.failed) return error.ScreenshotFailed;
 }

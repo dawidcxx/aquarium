@@ -11,6 +11,8 @@ pub const RunError = std.mem.Allocator.Error || Io.Cancelable;
 
 pub fn run(bus: *Bus, io: Io, gpa: std.mem.Allocator, path: []const u8, vulkan: bool) RunError!void {
     defer bus.closeVision(io);
+    var capture: Capture = .{ .io = io, .path = path };
+    defer capture.deinit();
     var model: Model = .{ .vulkan = vulkan };
     defer model.deinit(std.heap.smp_allocator);
     while (true) {
@@ -18,17 +20,17 @@ pub fn run(bus: *Bus, io: Io, gpa: std.mem.Allocator, path: []const u8, vulkan: 
             error.Closed => return,
             error.Canceled => return error.Canceled,
         };
-        request.complete(io, observe(bus, io, gpa, path, &model, request.payload));
+        request.complete(io, observe(bus, io, gpa, &capture, &model, request.payload));
     }
 }
 
-fn observe(bus: *Bus, io: Io, gpa: std.mem.Allocator, path: []const u8, model: *Model, observation: desktop.Observation) Bus.ObservationResult {
+fn observe(bus: *Bus, io: Io, gpa: std.mem.Allocator, capture: *Capture, model: *Model, observation: desktop.Observation) Bus.ObservationResult {
     const size = (try bus.outputSize(io)) orelse return error.CaptureUnavailable;
     const crop = observation.region orelse desktop.Rect{ .x = 0, .y = 0, .width = size.width, .height = size.height };
     if (!crop.fits(size.width, size.height)) return error.InvalidArguments;
     const rgb = try gpa.alloc(u8, @as(usize, crop.width) * crop.height * 3);
     defer gpa.free(rgb);
-    Capture.grab(io, path, crop, rgb) catch |err| switch (err) {
+    capture.grab(crop, rgb) catch |err| switch (err) {
         error.Canceled, error.OutOfMemory, error.CaptureUnavailable => |e| return e,
         else => {
             std.log.warn("screencopy failed: {t}", .{err});
