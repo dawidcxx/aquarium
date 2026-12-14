@@ -66,7 +66,7 @@ if the job requires verifying contents, reopen the document and read it back.
 
 | Tool | Result and completion |
 | --- | --- |
-| `session_info()` | Once ready: `{mode, wayland_display, xwayland_display, xdg_runtime_dir}`. The private X11 display is null if unavailable. |
+| `session_info()` | Once ready: `{mode, wayland_display, xwayland_display, xdg_runtime_dir, width, height}`. The private X11 display and the output dimensions are null when unavailable. |
 | `spawn_client(argv, cwd?, env?, backend?)` | `{pid, launch_id}` when the process starts. `argv` is a nonempty string array, executable first. No shell expansion. |
 | `list_programs()` | `{programs:[...]}` in launch order, including failed starts and completed processes until this session ends. |
 | `program_tail(launch_id, stream?, max_bytes?)` | `{text,truncated}` for `stderr` (default) or `stdout`, while running or after exit. |

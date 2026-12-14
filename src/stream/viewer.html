@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Aquarium desktop</title>
+<style>
+  body { margin: 0; background: #16191d; color: #eee; font: 14px system-ui, sans-serif; }
+  header { padding: .6rem 1rem; }
+  canvas { display: block; margin: auto; max-width: 100%; max-height: calc(100dvh - 3rem); object-fit: contain; }
+</style>
+<header>Aquarium desktop · <span id="status" role="status">Connecting…</span></header>
+<canvas aria-label="Live desktop"></canvas>
+<script>
+  const canvas = document.querySelector("canvas");
+  const context = canvas.getContext("2d", { alpha: false });
+  const status = document.querySelector("#status");
+  let pending = null;
+  let decoding = false;
+  let connection;
+  let retry = 250;
+
+  async function draw() {
+    decoding = true;
+    try {
+      while (pending) {
+        const { blob, socket } = pending;
+        pending = null;
+        try {
+          const bitmap = await createImageBitmap(blob);
+          try {
+            if (connection !== socket || socket.readyState !== WebSocket.OPEN) continue;
+            if (canvas.width !== bitmap.width) canvas.width = bitmap.width;
+            if (canvas.height !== bitmap.height) canvas.height = bitmap.height;
+            context.drawImage(bitmap, 0, 0);
+            status.textContent = "Live";
+            retry = 250;
+          } finally {
+            bitmap.close();
+          }
+        } catch {
+          // Each frame is independent; a decode failure can skip this one.
+        }
+      }
+    } finally {
+      decoding = false;
+    }
+  }
+
+  function connect() {
+    status.textContent = "Connecting…";
+    const scheme = location.protocol === "https:" ? "wss:" : "ws:";
+    const socket = new WebSocket(`${scheme}//${location.host}/stream`);
+    connection = socket;
+    socket.binaryType = "blob";
+    socket.onopen = () => { status.textContent = "Waiting for a frame…"; };
+    socket.onmessage = ({ data }) => {
+      pending = { blob: data, socket };
+      if (!decoding) void draw();
+    };
+    socket.onclose = () => {
+      pending = null;
+      status.textContent = "Disconnected · reconnecting…";
+      setTimeout(connect, retry);
+      retry = Math.min(retry * 2, 5000);
+    };
+  }
+
+  connect();
+</script>
+</html>

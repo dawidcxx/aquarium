@@ -66,11 +66,14 @@ pub const McpServer = struct {
         _ = try req.decode(struct {});
         try self.session.ready.wait(req.io);
         try self.session.display_ready.wait(req.io);
+        const size = try self.bus.outputSize(req.io);
         return req.toolResult(.{
             .mode = @tagName(self.session.mode),
             .wayland_display = self.session.wayland_display,
             .xwayland_display = self.session.xwayland_display,
             .xdg_runtime_dir = self.session.xdg_runtime_dir,
+            .width = if (size) |output| output.width else null,
+            .height = if (size) |output| output.height else null,
         });
     }
 

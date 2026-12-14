@@ -69,6 +69,17 @@ pub fn build(b: *std.Build) void {
     });
     river.linkSystemLibrary("xkbcommon", .{});
 
+    const capture = b.addModule("capture", .{
+        .root_source_file = b.path("src/capture/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "lib", .module = lib },
+            .{ .name = "stdx", .module = stdx },
+            .{ .name = "wayland", .module = wayland },
+        },
+    });
+
     const ncnn = b.addTranslateC(.{
         .root_source_file = b.path("src/vision/ncnn_c.h"),
         .target = target,
@@ -84,11 +95,21 @@ pub fn build(b: *std.Build) void {
             .{ .name = "lib", .module = lib },
             .{ .name = "zio", .module = zio },
             .{ .name = "ncnn_c", .module = ncnn.createModule() },
-            .{ .name = "wayland", .module = wayland },
-            .{ .name = "stdx", .module = stdx },
+            .{ .name = "capture", .module = capture },
         },
     });
     vision.linkSystemLibrary("ncnn", .{});
+
+    const stream = b.addModule("stream", .{
+        .root_source_file = b.path("src/stream/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "capture", .module = capture },
+            .{ .name = "lib", .module = lib },
+            .{ .name = "zio", .module = zio },
+        },
+    });
 
     const sd_bus = b.addTranslateC(.{
         .root_source_file = b.path("src/accessibility/sd_bus.h"),
@@ -142,6 +163,7 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "mcp", .module = mcp },
                 .{ .name = "process_supervisor", .module = process_supervisor },
                 .{ .name = "vision", .module = vision },
+                .{ .name = "stream", .module = stream },
                 .{ .name = "accessibility", .module = accessibility },
                 .{ .name = "zio", .module = zio },
             },
@@ -167,4 +189,5 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&b.addRunArtifact(lib_tests).step);
     test_step.dependOn(&b.addRunArtifact(exe_tests).step);
     test_step.dependOn(&b.addRunArtifact(stdx_tests).step);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = stream })).step);
 }

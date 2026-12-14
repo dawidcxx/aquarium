@@ -1,13 +1,13 @@
-//! Lazy Wayland connection owned by the vision worker. Listeners point at self.
+//! Lazy Wayland connection. Keep this instance in place once listeners are installed.
 const std = @import("std");
 const Io = std.Io;
-const linux = std.os.linux;
 const net = @import("stdx").net;
 const desktop = @import("lib").desktop;
 const client = @import("wayland").client;
 const wl = client.wl;
 const Manager = client.zwlr.ScreencopyManagerV1;
 const Frame = client.zwlr.ScreencopyFrameV1;
+const Buffer = @import("Buffer.zig");
 const Capture = @This();
 
 io: Io,
@@ -19,12 +19,14 @@ manager: ?*Manager = null,
 output: ?*wl.Output = null,
 shm: ?*wl.Shm = null,
 buffer: ?@FieldType(Frame.Event, "buffer") = null,
+storage: ?Buffer = null,
 inverted: bool = false,
 ready: bool = false,
 failed: bool = false,
 
 pub fn deinit(self: *Capture) void {
     const stream = self.stream orelse return;
+    if (self.storage) |*storage| storage.deinit();
     inline for (.{ self.manager, self.output, self.shm }) |slot| {
         if (slot) |proxy| wl.Proxy.destroy(@ptrCast(proxy));
     }
@@ -53,7 +55,14 @@ fn bindGlobals(self: *Capture) !void {
     while (!self.ready) try self.dispatch();
 }
 
-pub fn grab(self: *Capture, crop: desktop.Rect, rgb: []u8) !void {
+/// Reject crops that cannot fit in a four-byte Wayland pixel buffer before allocating RGB.
+pub fn rgbLen(crop: desktop.Rect) error{InvalidBuffer}!usize {
+    const pixels = @as(u64, crop.width) * crop.height;
+    if (pixels == 0 or pixels > Buffer.max_bytes / 4) return error.InvalidBuffer;
+    return @intCast(pixels * 3);
+}
+
+pub fn grab(self: *Capture, crop: desktop.Rect, rgb: []u8, overlay_cursor: bool) !void {
     // Abandon outstanding events on timeout, cancellation or protocol failure.
     errdefer self.deinit();
     self.deadline = Io.Clock.awake.now(self.io).addDuration(.fromSeconds(5));
@@ -67,33 +76,31 @@ pub fn grab(self: *Capture, crop: desktop.Rect, rgb: []u8) !void {
     const manager = self.manager orelse return error.CaptureUnavailable;
     const output = self.output orelse return error.CaptureUnavailable;
     const shm = self.shm orelse return error.CaptureUnavailable;
-    const frame = try manager.captureOutputRegion(0, output, @intCast(crop.x), @intCast(crop.y), @intCast(crop.width), @intCast(crop.height));
+    const frame = try manager.captureOutputRegion(@intFromBool(overlay_cursor), output, @intCast(crop.x), @intCast(crop.y), @intCast(crop.width), @intCast(crop.height));
     defer frame.destroy();
     frame.setListener(*Capture, onFrame, self);
     while (self.buffer == null) try self.dispatch();
     const b = self.buffer.?;
-    const len = @as(usize, b.stride) * b.height;
-    if (b.width != crop.width or b.height != crop.height or b.stride < b.width * 4 or len > 128 * 1024 * 1024)
+    if (b.width != crop.width or b.height != crop.height)
         return error.InvalidBuffer;
     const swap = switch (b.format) {
         .argb8888, .xrgb8888 => true,
         .abgr8888, .xbgr8888 => false,
         else => return error.UnsupportedFormat,
     };
-    const fd = try std.posix.memfd_create("aquarium-frame", linux.MFD.CLOEXEC);
-    defer _ = linux.close(fd);
-    if (linux.errno(linux.ftruncate(fd, @intCast(len))) != .SUCCESS) return error.InvalidBuffer;
-    const pixels = try std.posix.mmap(null, len, .{ .READ = true }, .{ .TYPE = .SHARED }, fd, 0);
-    defer std.posix.munmap(pixels);
-    const pool = try shm.createPool(fd, @intCast(len));
-    defer pool.destroy();
-    const buffer = try pool.createBuffer(0, @intCast(b.width), @intCast(b.height), @intCast(b.stride), b.format);
-    defer buffer.destroy();
-    frame.copy(buffer);
+    if (self.storage == null or !self.storage.?.matches(b)) {
+        if (self.storage) |*storage| storage.deinit();
+        self.storage = null;
+        self.storage = try Buffer.init(shm, b);
+    }
+    const storage = &self.storage.?;
+    frame.copy(storage.proxy);
+    // Screencopy's ready event marks the end of the copy into this buffer.
+    // An interrupted copy is never reused: the error path drops the connection.
     while (!self.ready) try self.dispatch();
     for (0..b.height) |y| {
         const row = if (self.inverted) b.height - 1 - y else y;
-        const src = pixels[row * b.stride ..];
+        const src = storage.pixels[row * b.stride ..];
         const dst = rgb[y * b.width * 3 ..];
         for (0..b.width) |x| {
             const p = src[x * 4 ..][0..4];
@@ -113,8 +120,13 @@ fn dispatch(self: *Capture) !void {
             else => return error.Disconnected,
         }
     }
-    try net.wait(self.stream.?, .recv, .fromStd(timeout));
-    if (self.display.prepareRead() and self.display.readEvents() != .SUCCESS) return error.Disconnected;
+    if (self.display.prepareRead()) {
+        net.wait(self.stream.?, .recv, .fromStd(timeout)) catch |err| {
+            self.display.cancelRead();
+            return err;
+        };
+        if (self.display.readEvents() != .SUCCESS) return error.Disconnected;
+    }
     if (self.display.dispatchPending() != .SUCCESS or self.failed) return error.ScreenshotFailed;
 }
 

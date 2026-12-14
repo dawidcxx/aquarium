@@ -7,6 +7,7 @@ const river = @import("river");
 const McpServer = @import("mcp").McpServer;
 const process_supervisor = @import("process_supervisor");
 const vision = @import("vision");
+const stream = @import("stream");
 const accessibility = @import("accessibility");
 
 const logger = std.log.scoped(.aqua);
@@ -51,6 +52,15 @@ pub fn main(init: std.process.Init) !void {
         argv,
         env_map,
     ) catch |err| {
+        switch (err) {
+            error.InvalidStreamAddress => logger.err("--stream requires a numeric IPv4:port or [IPv6]:port (port 1–65535)", .{}),
+            error.InvalidStreamFps => logger.err("--stream-fps requires an integer from 1 to 60", .{}),
+            error.StreamFpsRequiresStream => logger.err("--stream-fps requires --stream", .{}),
+            error.InvalidStreamOrigin => logger.err("--stream-origin requires https://hostname with no port or path", .{}),
+            error.StreamOriginRequiresStream => logger.err("--stream-origin requires --stream", .{}),
+            error.MissingValue => logger.err("missing option value", .{}),
+            else => {},
+        }
         try std.Io.File.stderr().writeStreamingAll(io, lib.ProgramOptions.help_text);
         return err;
     }) {
@@ -74,6 +84,7 @@ pub fn main(init: std.process.Init) !void {
         .wayland => |result| try result,
         .clients => |result| try result,
         .vision => |result| try result,
+        .stream => |result| try result,
         .accessibility => |result| try result,
         .mcp => |result| try result,
     }
@@ -85,6 +96,7 @@ const SessionEvent = union(enum) {
     wayland: river.RiverConnection.RunError!void,
     clients: process_supervisor.RunError!void,
     vision: vision.RunError!void,
+    stream: stream.RunError!void,
     accessibility: accessibility.RunError!void,
     mcp: McpServer.RunError!void,
 };
@@ -103,6 +115,16 @@ fn run(
     parent_env: *const std.process.Environ.Map,
     program_options: lib.ProgramOptions,
 ) !SessionEvent {
+    var listener = if (program_options.stream) |bind_address| blk: {
+        const bound = stream.listen(io, bind_address) catch |err| {
+            logger.err("cannot bind desktop stream to {f}: {t}", .{ bind_address, err });
+            return err;
+        };
+        logger.info("desktop stream listening at http://{f}/", .{bound.socket.address});
+        break :blk bound;
+    } else null;
+    defer if (listener) |*bound| bound.deinit(io);
+
     var interrupt = try zio.Signal.init(.interrupt);
     defer interrupt.deinit();
     var terminate = try zio.Signal.init(.terminate);
@@ -124,7 +146,7 @@ fn run(
 
     const address = try std.fmt.allocPrintSentinel(gpa, "unix:path={s}/atspi", .{session.xdg_runtime_dir}, 0);
     defer gpa.free(address);
-    var select_buf: [7]SessionEvent = undefined;
+    var select_buf: [8]SessionEvent = undefined;
     var select: std.Io.Select(SessionEvent) = .init(io, &select_buf);
     defer select.cancelDiscard();
 
@@ -133,6 +155,7 @@ fn run(
     try select.concurrent(.wayland, river.RiverConnection.run, .{ &connection, io, gpa, path, &session.ready });
     try select.concurrent(.clients, process_supervisor.run, .{ &bus, io, gpa, parent_env, &session });
     try select.concurrent(.vision, vision.run, .{ &bus, io, gpa, path, program_options.ocr_backend == .gpu });
+    if (listener) |bound| try select.concurrent(.stream, stream.run, .{ io, gpa, bound, &bus, &session.ready, path, program_options.stream_fps, program_options.stream_origin });
     try select.concurrent(.accessibility, accessibility.run, .{ &bus, io, gpa, parent_env, &session, address });
     try select.concurrent(.mcp, McpServer.run, .{ &server, io, gpa });
 
